@@ -78,7 +78,7 @@ export interface PlacesProvider {
 }
 
 const KINDS: [Place['kind'], string[]][] = [
-  ['bus', ['bus_station', 'bus_stop', 'transit_station', 'transit_depot']],
+  ['bus', ['bus_station', 'bus_stop', 'transit_depot']],
   ['train', ['train_station', 'subway_station', 'light_rail_station']],
   ['airport', ['airport', 'international_airport']],
   ['education', ['school', 'university', 'primary_school', 'secondary_school', 'preschool']],
@@ -118,6 +118,11 @@ export function classify(types: string[], name = ''): { kind: Place['kind']; cat
   if (kind === 'poi') {
     const hint = NAME_HINTS.find(([, , re]) => re.test(name));
     if (hint) return { kind: hint[0], category: hint[1] };
+    // "Transit station" and nothing more exact: one called a junction is a railway junction (a road
+    // crossing is never a transit station); anything else is a bus stop, as before.
+    if (types.includes('transit_station')) {
+      return /\b(junction|jn)\b/i.test(name) ? { kind: 'train', category: 'Railway station' } : { kind: 'bus', category: 'Transit station' };
+    }
   }
   const t = types.find((x) => !GENERIC.has(x));
   if (!t) return { kind, category: '' };

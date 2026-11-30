@@ -312,3 +312,16 @@ describe('a stop with no name, as a watcher reads it', () => {
     expect(stopLabel('Hanamkonda Bus Station')).toBe('Hanamkonda Bus Station');
   });
 });
+
+describe('a "transit station" with nothing more exact', () => {
+  it('is a railway station when it is called a junction, a bus stop otherwise', () => {
+    expect(classify(['transit_station', 'point_of_interest', 'establishment'], 'Kazipet Junction')).toEqual({ kind: 'train', category: 'Railway station' });
+    expect(classify(['transit_station', 'point_of_interest'], 'Warangal Jn')).toEqual({ kind: 'train', category: 'Railway station' });
+    expect(classify(['transit_station', 'point_of_interest'], 'Subedari')).toEqual({ kind: 'bus', category: 'Transit station' });
+    // Exact types and clearer names still win.
+    expect(classify(['transit_station', 'bus_station'], 'Hanamkonda Junction').kind).toBe('bus');
+    expect(classify(['transit_station'], 'Naim Nagar Bus Stop').kind).toBe('bus');
+    // A road crossing called a junction is no transit station: it stays what Google says it is.
+    expect(classify(['intersection'], 'Naim Nagar Junction').kind).toBe('street');
+  });
+});
