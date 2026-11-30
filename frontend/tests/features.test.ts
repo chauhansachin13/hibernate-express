@@ -4,7 +4,7 @@ import { announcement, isVoiceLang, spokenDistance, VOICES } from '../src/core/a
 import { makePuzzle } from '../src/core/puzzle';
 import { findSaved, removeSaved, sanitizeSaved, savedTitle, savePlace, type SavedPlace } from '../src/core/saved';
 import { addTrip, napRank, NO_STATS, sanitizeStats, sleptDistance, sleptTime } from '../src/core/stats';
-import { alarmRuleText, watchRemainLabel, watchStatus } from '../src/core/watch-view';
+import { alarmRuleText, stopLabel, watchRemainLabel, watchStatus } from '../src/core/watch-view';
 import { classify, tidyAddress } from '../src/services/google';
 
 // The talking alarm, the wake-up puzzle, saved places and nap stats: everything the phone
@@ -301,5 +301,14 @@ describe('an app that is newer than its server', () => {
     // Not asked yet, or an answer that makes no sense: assume it can, and let a 404 say otherwise.
     expect(serverHas2(null)).toBe(true);
     expect(serverHas2('dev')).toBe(true);
+  });
+});
+
+describe('a stop with no name, as a watcher reads it', () => {
+  it('says "their stop" for a pin dropped on the map', () => {
+    expect(stopLabel('Dropped pin')).toBe('their stop');
+    expect(stopLabel('Your stop')).toBe('their stop');
+    expect(stopLabel('  ')).toBe('their stop');
+    expect(stopLabel('Hanamkonda Bus Station')).toBe('Hanamkonda Bus Station');
   });
 });

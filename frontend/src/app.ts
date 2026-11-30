@@ -676,6 +676,11 @@ export class App {
         // Keep the exact tapped coordinates; only borrow the name.
         this.destination = { ...named, lat: p.lat, lng: p.lng };
         this.renderDestination();
+        // The name can arrive after the trip to this pin has started: the ride screen takes it too.
+        if (this.trip && this.trip.destination === pin) {
+          this.trip.destination = this.destination;
+          el('rideDestName').textContent = this.destination.name;
+        }
       })
       .catch(() => undefined);
   }
@@ -1488,7 +1493,10 @@ export class App {
       .area(fix)
       .then((place) => {
         if (this.trip !== trip) return;
-        trip.passing = place?.name.trim() || undefined;
+        // No answer this time (a slow look-up): the last town named is still near enough.
+        const name = place?.name.trim();
+        if (!name) return;
+        trip.passing = name;
         const line = el('ridePassing');
         const text = trip.passing ? `📍 Near ${trip.passing}` : '';
         line.hidden = !text;
@@ -2090,7 +2098,8 @@ export class App {
     trip.shared = true;
     const url = `${location.origin}/?watch=${trip.shareToken}`;
     const left = trip.state?.snapshot.remaining;
-    const text = `I'm on my way to ${trip.destination.name} 🚌 Follow my ride live${left != null ? ` (${formatDistance(left)} to go)` : ''}:`;
+    const stop = spokenName(trip.destination);
+    const text = `I'm on my way${stop ? ` to ${stop}` : ''} 🚌 Follow my ride live${left != null ? ` (${formatDistance(left)} to go)` : ''}:`;
     this.shareMessage = { text, url };
     el('shareLink').textContent = url.replace(/^https?:\/\//, '');
     el<HTMLAnchorElement>('shareWhatsapp').href = `https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`;

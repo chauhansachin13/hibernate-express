@@ -3,7 +3,7 @@ import { formatAgo, formatClock, formatDuration, splitDistance } from './core/fo
 import { clamp } from './core/geo';
 import { decodePolyline } from './core/polyline';
 import { RoutePath } from './core/route-path';
-import { watchRemainLabel, watchStatus } from './core/watch-view';
+import { stopLabel, watchRemainLabel, watchStatus } from './core/watch-view';
 import { KEYS, loadJSON, saveJSON } from './services/device';
 import { tweenNumber } from './ui/fx';
 import type { MapStyle } from './ui/map-view';
@@ -132,7 +132,7 @@ export class WatchApp {
     }
 
     el('watchEyebrow').textContent = s.demo ? 'Demo ride · live' : 'Live ride';
-    el('watchTitle').textContent = `On the way to ${s.stop.name}`;
+    el('watchTitle').textContent = `On the way to ${stopLabel(s.stop.name)}`;
 
     const value = el('watchRemain');
     const unit = el('watchUnit');
@@ -197,10 +197,10 @@ export class WatchApp {
 
     document.title =
       s.phase === 'arrived'
-        ? `Arrived at ${s.stop.name} · Hibernate Express`
+        ? `Arrived at ${stopLabel(s.stop.name)} · Hibernate Express`
         : s.etaSec !== null
-          ? `${formatDuration(s.etaSec)} to ${s.stop.name} · Hibernate Express`
-          : `Following a ride to ${s.stop.name} · Hibernate Express`;
+          ? `${formatDuration(s.etaSec)} to ${stopLabel(s.stop.name)} · Hibernate Express`
+          : `Following a ride to ${stopLabel(s.stop.name)} · Hibernate Express`;
 
     this.renderAge();
     this.renderMap(s);
@@ -274,8 +274,8 @@ export class WatchApp {
   private showEnded(s: WatchEnded): void {
     const at = formatClock(s.endedAt);
     this.finish(
-      s.arrived ? `Arrived at ${s.stop.name}` : 'This ride has ended',
-      s.arrived ? `🎉 They reached ${s.stop.name} at ${at} and switched the alarm off.` : `The ride to ${s.stop.name} was ended at ${at}.`,
+      s.arrived ? `Arrived at ${stopLabel(s.stop.name)}` : 'This ride has ended',
+      s.arrived ? `🎉 They reached ${stopLabel(s.stop.name)} at ${at} and switched the alarm off.` : `The ride to ${stopLabel(s.stop.name)} was ended at ${at}.`,
       s.arrived ? 'ARRIVED' : 'ENDED',
     );
   }
