@@ -1465,7 +1465,8 @@ export class App {
    */
   private updatePassing(trip: ActiveTrip, s: Snapshot, offline: boolean): void {
     const fix = s.fix;
-    if (!fix || offline || s.phase !== 'tracking' || trip.passingBusy) return;
+    // (An older server has no town look-up: it would name the nearest shop instead.)
+    if (!fix || offline || s.phase !== 'tracking' || trip.passingBusy || !api.has2) return;
     const now = Date.now();
     if (now - (trip.passingAsked ?? 0) < (trip.demo ? 6000 : 60_000)) return;
     if (trip.passingAt && haversine(trip.passingAt, fix) < (trip.demo ? 800 : 1500)) return;
@@ -2001,7 +2002,7 @@ export class App {
     const url = `${location.origin}/`;
     el<HTMLAnchorElement>('whatsappLink').href = `https://wa.me/?text=${encodeURIComponent(`${SHARE_TEXT} ${url}`)}`;
     // During a ride the share button shares the ride itself; otherwise it shares the app.
-    el('shareBtn').addEventListener('click', () => (this.trip ? void this.openShare() : void this.share(url)));
+    el('shareBtn').addEventListener('click', () => (this.trip && api.has2 ? void this.openShare() : void this.share(url)));
     el('copyLinkBtn').addEventListener('click', () => void this.copyLink(url));
     el('toast').addEventListener('click', () => this.hideToast());
 
@@ -2061,7 +2062,11 @@ export class App {
     button.disabled = true;
     try {
       trip.shareToken ??= (await api.shareTrip(id)).token;
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        this.toast("Ride sharing isn't switched on for this server yet. Everything else works as usual.", 'warn', 6000);
+        return;
+      }
       this.toast("Couldn't make a link just now. Check your internet and try again.", 'bad', 5000);
       return;
     } finally {
@@ -2107,6 +2112,8 @@ export class App {
   private renderShare(trip: ActiveTrip): void {
     const on = !!trip.shareToken || trip.shared === true;
     const button = el('shareRideBtn');
+    // An older server can't share rides: the button stays away until it has been updated.
+    button.hidden = !api.has2;
     button.classList.toggle('is-sharing', on);
     const label = on ? 'Sharing live · show the link' : 'Share my ride with family';
     const text = el('shareRideLabel');

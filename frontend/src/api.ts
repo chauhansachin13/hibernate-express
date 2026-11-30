@@ -248,11 +248,29 @@ async function photon(q: string, bias: Bias | null, signal?: AbortSignal): Promi
 let wakeCall: Promise<boolean> | null = null;
 /** True once the Java server has answered anything: free hosting naps, and waking takes a while. */
 let serverAwake = false;
+/** The server's version, once /api/health has told it ("2.0.0"). */
+let serverVersion: string | null = null;
+
+/**
+ * Whether a server of `version` has the features that arrived in 2.0 (ride sharing, naming the
+ * town the bus is in). The app and its server are deployed separately, so a new app can meet an
+ * older server for a while; a version not known yet gets the benefit of the doubt.
+ */
+export function serverHas2(version: string | null): boolean {
+  if (version === null) return true;
+  const major = Number.parseInt(version, 10);
+  return !Number.isFinite(major) || major >= 2;
+}
 
 export const api = {
   /** Whether the server has answered since the app opened (false while it may still be waking up). */
   get awake(): boolean {
     return serverAwake;
+  },
+
+  /** False when the server is known to be older than 2.0 (no ride sharing, no town names). */
+  get has2(): boolean {
+    return serverHas2(serverVersion);
   },
 
   /**
@@ -264,7 +282,8 @@ export const api = {
       const deadline = Date.now() + 90_000;
       while (navigator.onLine !== false && Date.now() < deadline) {
         try {
-          await request<unknown>('GET', '/health', undefined, { timeoutMs: Math.max(1000, deadline - Date.now()) });
+          const health = await request<{ version?: string }>('GET', '/health', undefined, { timeoutMs: Math.max(1000, deadline - Date.now()) });
+          serverVersion = typeof health.version === 'string' ? health.version : null;
           return true;
         } catch (err) {
           // No answer yet, or the host answering for a server that is still starting: try again.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Place, WatchLive } from '../src/api';
+import { serverHas2, type Place, type WatchLive } from '../src/api';
 import { announcement, isVoiceLang, spokenDistance, VOICES } from '../src/core/announce';
 import { makePuzzle } from '../src/core/puzzle';
 import { findSaved, removeSaved, sanitizeSaved, savedTitle, savePlace, type SavedPlace } from '../src/core/saved';
@@ -288,5 +288,18 @@ describe('following a shared ride', () => {
     expect(watchRemainLabel(live({ remainingIsEstimate: true }))).toBe('left (estimated)');
     expect(watchRemainLabel(live({ mode: 'rail' }))).toBe('straight-line distance left');
     expect(watchRemainLabel(live({ phase: 'arrived' }))).toBe('they made it');
+  });
+});
+
+describe('an app that is newer than its server', () => {
+  it('knows which servers can share rides and name towns', () => {
+    expect(serverHas2('2.0.0')).toBe(true);
+    expect(serverHas2('2.1.3')).toBe(true);
+    expect(serverHas2('10.0.0')).toBe(true);
+    expect(serverHas2('1.0.0')).toBe(false);
+    expect(serverHas2('1.9.9')).toBe(false);
+    // Not asked yet, or an answer that makes no sense: assume it can, and let a 404 say otherwise.
+    expect(serverHas2(null)).toBe(true);
+    expect(serverHas2('dev')).toBe(true);
   });
 });

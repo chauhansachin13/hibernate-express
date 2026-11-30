@@ -67,12 +67,14 @@ export default defineConfig({
   server: {
     port: 5180,
     strictPort: true,
-    proxy: { '/api': API },
+    // changeOrigin: a server behind a shared host (HX_API=https://…onrender.com) needs its own name.
+    proxy: { '/api': { target: API, changeOrigin: true } },
   },
   preview: {
     port: 5181,
     strictPort: true,
-    proxy: { '/api': API },
+    // changeOrigin: a server behind a shared host (HX_API=https://…onrender.com) needs its own name.
+    proxy: { '/api': { target: API, changeOrigin: true } },
   },
   test: {
     include: ['tests/**/*.test.ts'],
