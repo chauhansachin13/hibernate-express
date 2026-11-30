@@ -78,6 +78,11 @@ class ApiServerTest {
     public CompletableFuture<Place> reverse(LatLng at) {
       return CompletableFuture.completedFuture(new Place("Kazipet Junction", "Warangal", at.lat(), at.lng(), Place.Kind.TRAIN));
     }
+
+    @Override
+    public CompletableFuture<Place> area(LatLng at) {
+      return CompletableFuture.completedFuture(new Place("Kazipet", "Telangana", at.lat(), at.lng(), Place.Kind.CITY));
+    }
   };
 
   @TempDir Path web;
@@ -151,6 +156,9 @@ class ApiServerTest {
 
     Reply reverse = call("GET", "/api/reverse?lat=17.97&lng=79.6", null);
     assertEquals("Kazipet Junction", Json.object(reverse.json().get("place")).get("name"));
+    // area=1 asks for the town around the point instead (where a moving bus is).
+    Reply area = call("GET", "/api/reverse?lat=17.97&lng=79.6&area=1", null);
+    assertEquals("Kazipet", Json.object(area.json().get("place")).get("name"));
 
     Reply coords = call("POST", "/api/coordinates", Map.of("text", "https://www.google.com/maps/@17.9833,79.5308,15z"));
     assertEquals(true, coords.json().get("ok"));

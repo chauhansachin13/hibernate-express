@@ -319,6 +319,13 @@ export const api = {
     );
   },
 
+  /** The town or village around a point: where the bus is right now ("Kazipet"). */
+  area(at: LatLng) {
+    return request<{ place: Place | null }>('GET', `/reverse?lat=${p6(at.lat)}&lng=${p6(at.lng)}&area=1`, undefined, { timeoutMs: 12_000 }).then(
+      (r) => r.place,
+    );
+  },
+
   route(from: LatLng, to: LatLng, signal?: AbortSignal) {
     const q = `from=${p6(from.lat)},${p6(from.lng)}&to=${p6(to.lat)},${p6(to.lng)}`;
     return request<{ route: RoutePreview }>('GET', `/route?${q}`, undefined, { signal, timeoutMs: 40_000 }).then((r) => r.route);

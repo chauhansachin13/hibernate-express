@@ -18,6 +18,14 @@ public interface Geocoder {
     return searchFallback(query);
   }
 
+  /**
+   * The town, village or neighbourhood around a point ("Kazipet"), for telling a rider where the
+   * bus is right now. Completes with null when nothing is known nearby.
+   */
+  default CompletableFuture<Place> area(LatLng at) {
+    return reverse(at);
+  }
+
   /** Names a point; completes with null when nothing is known there. */
   CompletableFuture<Place> reverse(LatLng at);
 }

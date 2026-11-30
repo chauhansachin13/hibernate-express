@@ -207,6 +207,36 @@ public final class GeocodingClient implements Geocoder, NearbyFinder {
         });
   }
 
+  /**
+   * The nearest town, village or neighbourhood: Photon's reverse look-up, asked only for places
+   * (not shops or roads). A moving bus asks from almost the same spot again and again, so answers
+   * are kept per ~1 km square, and the position sent on is rounded to about 100 m.
+   */
+  @Override
+  public CompletableFuture<Place> area(LatLng at) {
+    String key = String.format(Locale.ROOT, "area:%.2f,%.2f", at.lat(), at.lng());
+    Place cached = reverseCache.get(key);
+    if (cached != null) return CompletableFuture.completedFuture(cached);
+    String url =
+        String.format(
+            Locale.ROOT,
+            "%s/reverse?lat=%.3f&lon=%.3f&radius=12&limit=1&lang=en&osm_tag=place&layer=locality&layer=district&layer=city",
+            PHOTON,
+            at.lat(),
+            at.lng());
+    return http.get(url, TIMEOUT).handle((res, err) -> {
+      if (err != null || res.status() != 200) return null;
+      try {
+        List<Place> places = fromPhoton(Json.object(Json.parse(res.body())), at, false);
+        Place place = places.isEmpty() ? null : places.get(0);
+        if (place != null) reverseCache.put(key, place);
+        return place;
+      } catch (RuntimeException e) {
+        return null;
+      }
+    });
+  }
+
   /** Spaces Nominatim requests at least 1.1 s apart across the whole server. */
   private CompletableFuture<HttpFetcher.Response> nominatim(String url) {
     long delay;

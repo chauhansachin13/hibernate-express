@@ -4626,3 +4626,18 @@ path.hx-route-glow {
   padding-inline: 12px;
   text-decoration: none;
 }
+
+/* "Near Kazipet": where the bus is, under the stop's name on the ride screen. */
+.ride-passing {
+  overflow: hidden;
+  margin: 5px 0 0;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ride-passing.changed {
+  animation: status-in 0.45s var(--ease-out);
+}

@@ -78,6 +78,11 @@ interface ActiveTrip {
   /** Last progress milestone the bus honked for (25/50/75/90 %). */
   milestone?: number;
   gpsJoked?: boolean;
+  /** The town the bus is passing ("Kazipet"), and where and when it was last looked up. */
+  passing?: string;
+  passingAt?: LatLng;
+  passingAsked?: number;
+  passingBusy?: boolean;
   joke: string;
   /** Times snooze was pressed on this ride (for the nap stats). */
   snoozes: number;
@@ -1230,6 +1235,7 @@ export class App {
     this.map.setFollowing(true);
     el('rideEyebrow').textContent = trip.demo ? 'Demo ride to' : 'Heading to';
     el('rideDestName').textContent = trip.destination.name;
+    el('ridePassing').hidden = true;
     el('alarmRule').textContent = alarmRule(trip.settings);
     this.shareMessage = null;
     this.renderShare(trip);
@@ -1428,6 +1434,38 @@ export class App {
     return el('alarmOverlay').hidden && !this.nightMode;
   }
 
+  /**
+   * "Near Kazipet": the town the bus is passing, so one sleepy look says where you are. Looked up
+   * again only after the bus has moved a good way, and never more than once a minute.
+   */
+  private updatePassing(trip: ActiveTrip, s: Snapshot, offline: boolean): void {
+    const fix = s.fix;
+    if (!fix || offline || s.phase !== 'tracking' || trip.passingBusy) return;
+    const now = Date.now();
+    if (now - (trip.passingAsked ?? 0) < (trip.demo ? 6000 : 60_000)) return;
+    if (trip.passingAt && haversine(trip.passingAt, fix) < (trip.demo ? 800 : 1500)) return;
+    trip.passingBusy = true;
+    trip.passingAsked = now;
+    trip.passingAt = { lat: fix.lat, lng: fix.lng };
+    api
+      .area(fix)
+      .then((place) => {
+        if (this.trip !== trip) return;
+        trip.passing = place?.name.trim() || undefined;
+        const line = el('ridePassing');
+        const text = trip.passing ? `📍 Near ${trip.passing}` : '';
+        line.hidden = !text;
+        if (line.textContent !== text) {
+          line.textContent = text;
+          if (text) replay(line, 'changed');
+        }
+      })
+      .catch(() => undefined) // no name for now: the next look-up may get one
+      .finally(() => {
+        trip.passingBusy = false;
+      });
+  }
+
   /** The bus honks with a joke at 25, 50, 75 and 90 % of the way, and quips when GPS drops out. */
   private cheer(trip: ActiveTrip, pct: number, gpsLost: boolean): void {
     const reached = [25, 50, 75, 90].filter((m) => pct >= m).pop() ?? 0;
@@ -1505,6 +1543,7 @@ export class App {
     bus.style.left = `${pct}%`;
     bus.classList.toggle('is-moving', (s.speedMps ?? 0) > 1 && s.phase !== 'arrived');
     this.cheer(trip, pct, s.gpsLost);
+    this.updatePassing(trip, s, state.offline);
     el('track').setAttribute('aria-valuenow', String(Math.round(pct)));
     el('progressText').textContent = s.phase === 'arrived' ? 'Arrived 🎉' : `${Math.round(pct)}% of the way`;
     const bell = el('trackBell');
@@ -1810,7 +1849,8 @@ export class App {
     const s = state.snapshot;
     el('nightValue').textContent = s.remaining !== null ? formatDistance(s.remaining) : '—';
     el('nightLabel').textContent = `to ${trip.destination.name}`;
-    el('nightEta').textContent = s.etaSec !== null ? etaPhrase(s.etaSec) : '';
+    const eta = s.etaSec !== null ? etaPhrase(s.etaSec) : '';
+    el('nightEta').textContent = trip.passing ? `${eta}${eta ? ' · ' : ''}near ${trip.passing}` : eta;
   }
 
   // --------------------------------------------------------------- resume

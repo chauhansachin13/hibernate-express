@@ -64,6 +64,7 @@ import java.util.logging.Logger;
  * GET    /api/search?q=&amp;lat=&amp;lng=&amp;zoom=&amp;explicit=1   place search (type-ahead)
  * POST   /api/search   {q, lat, lng, zoom, explicit, photon[]}   the same, with the phone's Photon results
  * GET    /api/reverse?lat=&amp;lng=                          name a dropped pin
+ * GET    /api/reverse?lat=&amp;lng=&amp;area=1                   the town or village around a point
  * GET    /api/route?from=lat,lng&amp;to=lat,lng              road route preview
  * POST   /api/coordinates      {text}                    parse pasted coordinates / map links
  * POST   /api/trips            {destination, settings, origin?, demo?}
@@ -461,7 +462,9 @@ public final class ApiServer {
   private Object reverse(Map<String, String> query) {
     LatLng at = latLngParams(query.get("lat"), query.get("lng"));
     if (at == null) throw ApiError.badRequest("lat and lng are required");
-    Place place = await(services.geocoder().reverse(at), "Place lookup");
+    // area=1: the town or village around the point (where the bus is), not the nearest address.
+    boolean area = "1".equals(query.get("area"));
+    Place place = await(area ? services.geocoder().area(at) : services.geocoder().reverse(at), "Place lookup");
     Map<String, Object> m = new HashMap<>();
     m.put("place", place == null ? null : place.toJson());
     return m;

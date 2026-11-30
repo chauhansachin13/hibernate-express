@@ -172,6 +172,39 @@ class SearchTest {
     assertEquals(List.of("St. Paul's Church"), names(photon.find(NearbyCategory.match("church").category(), WARANGAL).join()));
   }
 
+  @Test
+  void namesTheTownAroundAMovingBus() {
+    List<String> urls = new ArrayList<>();
+    int[] status = {200};
+    String body =
+        "{\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[79.5131833,17.9807175]},"
+            + "\"properties\":{\"name\":\"Kazipet\",\"type\":\"city\",\"osm_key\":\"place\",\"osm_value\":\"town\","
+            + "\"county\":\"Khaazipet mandal\",\"state\":\"Telangana\"}}]}";
+    HttpFetcher http = (url, timeout) -> {
+      urls.add(url);
+      return CompletableFuture.completedFuture(new HttpFetcher.Response(status[0], body));
+    };
+    GeocodingClient photon = new GeocodingClient(http, () -> 0L);
+    LatLng bus = new LatLng(17.975512, 79.500547);
+    assertEquals("Kazipet", photon.area(bus).join().name());
+    // Only places are asked for (not shops or roads), and the bus's position is sent rounded.
+    assertEquals(
+        "https://photon.komoot.io/reverse?lat=17.976&lon=79.501&radius=12&limit=1&lang=en&osm_tag=place"
+            + "&layer=locality&layer=district&layer=city",
+        urls.get(0));
+    // A few hundred metres on, the answer comes from memory: no second request.
+    assertEquals("Kazipet", photon.area(new LatLng(17.9771, 79.5032)).join().name());
+    assertEquals(1, urls.size());
+
+    // A failed look-up is no answer, and isn't remembered as one.
+    status[0] = 503;
+    LatLng elsewhere = new LatLng(17.846, 79.33);
+    assertNull(photon.area(elsewhere).join());
+    status[0] = 200;
+    assertEquals("Kazipet", photon.area(elsewhere).join().name());
+    assertEquals(3, urls.size());
+  }
+
   // -------------------------------------------------------------- Photon mapping
 
   @Test
