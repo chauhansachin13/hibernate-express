@@ -97,6 +97,26 @@ The same trips against the **deployed** server on Render's free plan (Singapore)
 
 Both arrival alarms rang 133–193 m before the stop.
 
+Version 2.0, on 30 Nov 2026, with each trip also shared and followed on its watch link (a local
+server; the roads are real, Hanamkonda and Kazipet, 4.5 km and 7.4 km):
+
+| Live trip, also watched on its shared link | Alarm | Rang at |
+|---|---:|---:|
+| Highway 60 km/h, a fix every second, ±10 m GPS | 2 km | 1,989 m |
+| 60 km/h, GPS lost for 70 s just before the point | 2 km | 1,990 m |
+| 40 km/h, a fix every 5 s, ±20 m GPS | 500 m | 496 m |
+| 50 km/h | 5 min | 4:59 |
+
+Arrival alarms rang 148–178 m before the stop. On all 353 checks the watcher's distance was the
+rider's own figure, the watcher saw each alarm, and each link answered "ended" after its trip.
+
+Run it yourself against any server (it takes about ten minutes, in real time):
+
+```bash
+mvn -q -f backend/pom.xml package -DskipTests
+java -cp backend/target/classes backend/tools/LiveCheck.java https://your-server
+```
+
 **3. When the server can't be reached.** The phone keeps the alarm working on its own
 (`frontend/src/trip-client.ts`), and the tests in `frontend/tests/trip-client.test.ts` prove it with a
 fake clock, GPS and network:
