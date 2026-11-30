@@ -19,9 +19,20 @@ plan and naps when nobody uses it, so the first search after a quiet spell can t
   forgiven (“hyderbad”); *near me* searches such as “bus stand”, “atm near me”, “hospital near
   Kazipet” (nearest first); coordinates, plus codes (`XGMJ+F7 Warangal`) and Google Maps links,
   including the short `maps.app.goo.gl` links WhatsApp shares. Or just tap the map.
-- **Alarm by distance or time** — 500 m to 10 km, or 5 to 30 minutes before arrival, whichever comes
-  first. Before you start, a bell on the planned road shows exactly where it will ring. Snooze, and a
-  second alarm on arrival in case you dozed off again.
+- **Alarm by distance or time** — 500 m to 25 km, or 5 minutes to an hour before arrival, whichever
+  comes first. Before you start, a bell on the planned road shows exactly where it will ring. Snooze,
+  and a second alarm on arrival in case you dozed off again.
+- **The alarm talks** — “Wake up! Hanamkonda Bus Station is 2 kilometres away”, in English, हिन्दी or
+  తెలుగు, with the phone's own voice. The alarm turns itself down while it speaks, and says it again
+  every few seconds with the distance as it is by then.
+- **Share your ride** — one tap makes a link for family: they follow your bus on a map, see how far
+  you have left and when you'll arrive, and whether your alarm has rung. The link can only watch, can
+  be switched off, and stops working when the trip ends.
+- **Saved places** — star a stop as Home, College, Work or a favourite and it is one tap away, on the
+  planner and at the top of the search box.
+- **Kumbhakaran test** (optional) — a small sum has to be solved before the alarm switches off, for
+  people who tap “I'm awake” in their sleep.
+- **Where am I?** — the ride screen names the town the bus is passing (“Near Kazipet”).
 - **Real road distance** — GPS fixes are map-matched onto the road route (OSRM), safely through
   U-turns and roads used twice; automatic re-routing if the driver takes another road.
 - **Safety circle around your stop** — a second, straight-line check on top of the road distance.
@@ -30,13 +41,15 @@ plan and naps when nobody uses it, so the first search after a quiet spell can t
   when the bus speeds up.
 - **Never misses because of signal** — see [Accuracy](#accuracy) below.
 - **Made for phones** — full-screen map with a draggable bottom sheet, live countdown, progress bar
-  with a moving bus, a night mode that keeps the screen awake and almost black, and lots of small
-  animations (pin drop, route drawing, gliding bus, ringing bell, confetti on arrival), all of which
-  switch off with *reduce motion*.
+  with a moving bus, and lots of small animations (pin drop, route drawing, gliding bus, ringing bell,
+  confetti on arrival), all of which switch off with *reduce motion*.
+- **Easy on the battery** — night mode keeps the screen awake but almost black, and stops drawing and
+  animating everything underneath. A ride nobody touches for a minute switches to it by itself.
 - **Five alarm sounds** (including *Kumbhakaran mode*) generated as WAV in code, so they play even
   with the iPhone silent switch on; vibration on Android; notifications.
 - **40-second demo ride** on a real road to hear the alarm before a real trip; resumes a trip after an
-  accidental reload; recent stops; installable to the home screen.
+  accidental reload; recent stops; nap stats (stops reached, distance slept through); installable to
+  the home screen.
 
 ## Accuracy
 
@@ -158,6 +171,23 @@ flowchart LR
 - **Screen off** (`push/WebPush.java`, `public/sw.js`): phones pause web pages when locked. The
   server keeps counting down and sends the alarm as a push notification, again every 30 s until it is
   answered. Its "I'm awake" and "Snooze" buttons work from the lock screen.
+- **Sharing a ride** (`api/TripStore.java`, `frontend/src/watch.ts`): a trip's id is its only
+  credential, so it is never given out. Sharing makes a second random key, the *share token*, that
+  only opens `GET /api/watch/{token}`: where the bus is, the distance and time left, and what the
+  alarm is doing.
+  - **It can only watch:** the token can't be turned back into the trip id, so its holder can't
+    answer the alarm, end the trip or send positions.
+  - **It doesn't disturb the alarm:** a watcher's requests don't count as the rider's phone being
+    heard from, or someone watching would hold back the screen-off alarm.
+  - **It ends with the trip:** taking the link back makes it a 404 at once; a trip that ends leaves a
+    note for half an hour, so a watcher reads "they arrived" rather than an error.
+- **The talking alarm** (`frontend/src/core/announce.ts`, `services/voice.ts`): the sentence is built
+  for the language (Telugu needs "2 కిలోమీటర్ల దూరంలో", not a translated word order) and spoken by the
+  browser's speech synthesis. If the phone has no voice for the language, it speaks English rather
+  than have an English voice read Telugu letters.
+- **Fast to open** (`ui/smart-map.ts`): the OpenStreetMap map (Leaflet) is a separate chunk that is
+  only downloaded when Google's map isn't used, and on a first visit the map waits behind the welcome
+  screen. The app's own JavaScript is about 42 kB gzipped.
 
 ## Project layout
 
@@ -171,14 +201,15 @@ backend/                     Java 21+, Maven, no runtime dependencies (JDK HttpS
     parse/                   coordinates and map links, plus codes
     sim/                     ride simulator and the accuracy simulation
     geo/, json/              geo maths, a tiny JSON reader/writer
-  src/test/java/             JUnit 5 tests (125)
+  src/test/java/             JUnit 5 tests (147)
 frontend/                    phone web app: TypeScript, Vite, Leaflet — no framework
   src/api.ts                 client for the Java API
   src/trip-client.ts         runs a trip against the server, with the offline safety net
   src/app.ts, src/ui/        screens, bottom sheet, map, search box, animations
   src/core/, src/services/   geometry, formatting, sounds; GPS, alarm player, wake lock
   public/sw.js               offline app shell, map tile cache, notification actions
-  tests/                     Vitest (33)
+  src/watch.ts               the page behind a shared ride link (/?watch=token)
+  tests/                     Vitest (59)
 docs/ACCURACY.md             the accuracy report
 ```
 
@@ -188,7 +219,7 @@ You need a JDK 21+ with Maven, and Node 20.19+.
 
 ```bash
 cd backend
-mvn package                                        # build + 125 tests → target/hibernate-express.jar
+mvn package                                        # build + 147 tests → target/hibernate-express.jar
 java -jar target/hibernate-express.jar serve       # API on http://localhost:8080
 ```
 
@@ -219,7 +250,7 @@ Other commands: `mvn test` (backend tests), `npm test` and `npm run typecheck` (
 | `GET` | `/api/health` | Status |
 | `GET` | `/api/search?q=&lat=&lng=&zoom=&explicit=1` | Places, near-me results, coordinates, plus codes, map links |
 | `POST` | `/api/search` | The same, ranking Photon results the phone sends (`photon: [{q, result}]`) |
-| `GET` | `/api/reverse?lat=&lng=` | Names a point |
+| `GET` | `/api/reverse?lat=&lng=` | Names a point (`&area=1`: the town or village around it) |
 | `GET` | `/api/route?from=lat,lng&to=lat,lng` | Road route (encoded polyline) |
 | `POST` | `/api/coordinates` | Reads coordinates or a map link from text |
 | `POST` | `/api/trips` | Starts a trip (live or demo) |
@@ -227,6 +258,8 @@ Other commands: `mvn test` (backend tests), `npm test` and `npm run typecheck` (
 | `POST` | `/api/trips/{id}/fixes` | Sends a batch of GPS fixes |
 | `POST` | `/api/trips/{id}/ack` · `/snooze` | “I'm awake” and snooze |
 | `DELETE` | `/api/trips/{id}` | Ends a trip |
+| `POST` · `DELETE` | `/api/trips/{id}/share` | Makes a watch-only link for the trip (`{token}`) · takes it back |
+| `GET` | `/api/watch/{token}` | What the holder of a shared link sees: position, distance, ETA, alarm state |
 
 Trips live in memory (up to 5,000, removed after 3 hours idle); if the server restarts, phones start a
 new trip automatically and keep the alarms they already rang. Requests are limited to 60 per 10 s per
@@ -281,7 +314,9 @@ The build bakes the key in. Without a key, the build leaves the Google code out.
 - Allow notifications: then the alarm reaches you even if the phone locks. For the loudest alarm keep
   Hibernate Express open (it keeps the screen awake); **Night mode** saves battery. Plug in on long rides.
 - Turn the media volume up. On iPhone, *Share → Add to Home Screen* to also get notifications.
-- 2 km or 10 minutes is a good default for buses.
+- 2 km or 10 minutes is a good default for buses; on a night bus, 15 km or an hour gives time to pack.
+- Tap **Share my ride** and send the link home on WhatsApp, so nobody has to call to ask where you are.
+- Heavy sleeper? Switch on the **Kumbhakaran test** and the loudest sound.
 
 ## Privacy
 
@@ -295,6 +330,12 @@ No account and no analytics.
 - **Map:** in Google mode the map comes from Google; otherwise its tiles come from OpenStreetMap.
 - **Push:** the screen-off alarm goes through your browser's push service (Google, Mozilla or Apple).
 - **Routing:** a trip's start and end go to OSRM through the server.
+- **Sharing:** only if you tap "Share my ride". Whoever has the link sees that one trip (where the bus
+  is, your stop, the time left) until it ends or you switch sharing off.
+- **Where the bus is:** to name the town you are passing, the server asks Photon about your position
+  rounded to about 100 m, at most once a minute.
+- **The voice:** the alarm is spoken by your phone's own text-to-speech; nothing is recorded.
+- **Saved places and nap stats** stay on your phone.
 - **Map links:** short Google Maps links you paste are expanded by asking Google.
 
 ## Credits

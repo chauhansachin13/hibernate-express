@@ -13,8 +13,9 @@ const norm = (lang: string) => lang.toLowerCase().replace('_', '-');
 export class Announcer {
   readonly supported = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
   private repeatTimer = 0;
-  private safetyTimer = 0;
   private running = false;
+  /** Counts sentences, so an old one ending late can tell it is no longer the current one. */
+  private turn = 0;
 
   constructor() {
     // Phones load their list of voices lazily: asking early has it ready by the time it's needed.
@@ -71,12 +72,15 @@ export class Announcer {
         resolve();
         return;
       }
+      // A sentence cut short by the next one must not turn the alarm back up under it.
+      const turn = ++this.turn;
       let done = false;
+      let safety = 0;
       const finish = () => {
         if (done) return;
         done = true;
-        window.clearTimeout(this.safetyTimer);
-        duck?.(false);
+        window.clearTimeout(safety);
+        if (turn === this.turn) duck?.(false);
         resolve();
       };
       try {
@@ -96,7 +100,7 @@ export class Announcer {
         duck?.(true);
         synth.speak(utterance);
         // Some phones never report the end: the alarm must not stay turned down.
-        this.safetyTimer = window.setTimeout(finish, 9000);
+        safety = window.setTimeout(finish, 9000);
       } catch {
         finish();
       }
@@ -119,7 +123,6 @@ export class Announcer {
   stop(): void {
     this.running = false;
     window.clearTimeout(this.repeatTimer);
-    window.clearTimeout(this.safetyTimer);
     if (!this.supported) return;
     try {
       window.speechSynthesis.cancel();

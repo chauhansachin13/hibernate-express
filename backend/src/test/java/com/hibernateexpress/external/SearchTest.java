@@ -203,6 +203,12 @@ class SearchTest {
     status[0] = 200;
     assertEquals("Kazipet", photon.area(elsewhere).join().name());
     assertEquals(3, urls.size());
+
+    // Census tags on a name are dropped: "Kadipikonda (Pt)" is just Kadipikonda to a rider.
+    assertEquals("Kadipikonda", GeocodingClient.tidyArea(new Place("Kadipikonda (Pt)", "", 17.96, 79.51, Place.Kind.CITY)).name());
+    assertEquals("Warangal", GeocodingClient.tidyArea(new Place("Warangal (Urban)", "", 17.97, 79.6, Place.Kind.CITY)).name());
+    // Anything else in brackets is part of the name and stays.
+    assertEquals("Ghanpur (Stn)", GeocodingClient.tidyArea(new Place("Ghanpur (Stn)", "", 17.85, 79.37, Place.Kind.CITY)).name());
   }
 
   // -------------------------------------------------------------- Photon mapping

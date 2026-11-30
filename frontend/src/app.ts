@@ -324,7 +324,10 @@ export class App {
     }
     const dialog = el<HTMLDialogElement>('newsDialog');
     if (seen >= NEWS_VERSION || !el('resumeBar').hidden || typeof dialog.showModal !== 'function') return;
-    el('newsOk').addEventListener('click', () => dialog.close());
+    el('newsOk').addEventListener('click', () => {
+      saveJSON(KEYS.seen, NEWS_VERSION);
+      dialog.close();
+    });
     dialog.addEventListener('close', () => saveJSON(KEYS.seen, NEWS_VERSION));
     window.setTimeout(() => {
       if (!this.trip && !this.searchFocused && !dialog.open) dialog.showModal();

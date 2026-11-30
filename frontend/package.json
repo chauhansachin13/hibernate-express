@@ -1,7 +1,7 @@
 {
   "name": "hibernate-express",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Sleep peacefully on the bus. Hibernate Express tracks your live GPS against the real road route and rings a loud alarm before your stop.",
   "type": "module",
   "license": "MIT",

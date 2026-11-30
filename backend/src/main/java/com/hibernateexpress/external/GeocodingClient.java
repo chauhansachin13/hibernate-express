@@ -228,13 +228,19 @@ public final class GeocodingClient implements Geocoder, NearbyFinder {
       if (err != null || res.status() != 200) return null;
       try {
         List<Place> places = fromPhoton(Json.object(Json.parse(res.body())), at, false);
-        Place place = places.isEmpty() ? null : places.get(0);
+        Place place = places.isEmpty() ? null : tidyArea(places.get(0));
         if (place != null) reverseCache.put(key, place);
         return place;
       } catch (RuntimeException e) {
         return null;
       }
     });
+  }
+
+  /** Census names carry tags such as "Kadipikonda (Pt)" (a part of it): nobody on a bus says those. */
+  static Place tidyArea(Place p) {
+    String name = p.name().replaceAll("(?i)\\s*\\((pt|part|ct|og|m|r|rural|urban)\\.?\\)\\s*$", "").trim();
+    return name.isEmpty() || name.equals(p.name()) ? p : new Place(name, p.detail(), p.lat(), p.lng(), p.kind(), p.category());
   }
 
   /** Spaces Nominatim requests at least 1.1 s apart across the whole server. */
