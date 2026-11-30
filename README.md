@@ -97,18 +97,20 @@ The same trips against the **deployed** server on Render's free plan (Singapore)
 
 Both arrival alarms rang 133–193 m before the stop.
 
-Version 2.0, on 30 Nov 2026, with each trip also shared and followed on its watch link (a local
-server; the roads are real, Hanamkonda and Kazipet, 4.5 km and 7.4 km):
+Version 2.0, on 30 Nov 2026, with each trip also shared and followed on its watch link: once
+against a server on the same computer, once against the deployed server on Render (Singapore). The
+roads are real (Hanamkonda and Kazipet, 4.5 km and 7.4 km):
 
-| Live trip, also watched on its shared link | Alarm | Rang at |
-|---|---:|---:|
-| Highway 60 km/h, a fix every second, ±10 m GPS | 2 km | 1,989 m |
-| 60 km/h, GPS lost for 70 s just before the point | 2 km | 1,990 m |
-| 40 km/h, a fix every 5 s, ±20 m GPS | 500 m | 496 m |
-| 50 km/h | 5 min | 4:59 |
+| Live trip, also watched on its shared link | Alarm | Rang at, local | Rang at, Render |
+|---|---:|---:|---:|
+| Highway 60 km/h, a fix every second, ±10 m GPS | 2 km | 1,989 m | 1,987 m |
+| 60 km/h, GPS lost for 70 s just before the point | 2 km | 1,990 m | 1,992 m |
+| 40 km/h, a fix every 5 s, ±20 m GPS | 500 m | 496 m | 492 m |
+| 50 km/h | 5 min | 4:59 | 5:00 |
 
-Arrival alarms rang 148–178 m before the stop. On all 353 checks the watcher's distance was the
-rider's own figure, the watcher saw each alarm, and each link answered "ended" after its trip.
+Arrival alarms rang 148–178 m before the stop (156–164 m on Render). Over 662 checks the watcher's
+distance was never more than 3 m from the rider's own figure, the watcher saw every alarm, and every
+link answered "ended" after its trip.
 
 Run it yourself against any server (it takes about ten minutes, in real time):
 
