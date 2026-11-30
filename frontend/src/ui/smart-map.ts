@@ -3,7 +3,7 @@ import type { LatLng } from '../core/geo';
 import type { RoutePath } from '../core/route-path';
 import { googleConfigured, loadGoogle, type Google } from '../services/google';
 import { GoogleMapView } from './google-map-view';
-import { MapView, type MapStyle } from './map-view';
+import type { MapStyle } from './map-view';
 
 /** What the app needs from a map, whichever one draws it. */
 export interface MapEngine {
@@ -41,14 +41,35 @@ export class SmartMap implements MapEngine {
   private styleName: MapStyle;
   private readonly ready: Promise<Google | null>;
 
-  constructor(container: HTMLElement, style: MapStyle, bottomInset: () => number) {
+  /**
+   * @param behind given on a first visit, when the welcome screen covers the map: the map is only
+   *     drawn once this resolves (tiles nobody can see would only slow that screen down), and its
+   *     code is fetched a moment later than usual, after the welcome screen's own files.
+   */
+  constructor(container: HTMLElement, style: MapStyle, bottomInset: () => number, topInset: () => number, behind?: Promise<void>) {
     this.styleName = style;
+    const gate = behind ?? Promise.resolve();
+    const calm = behind ? Promise.race([behind, new Promise<void>((resolve) => window.setTimeout(resolve, 1500))]) : gate;
     let skip = false;
     try {
       skip = sessionStorage.getItem(NO_GOOGLE) === '1';
     } catch {
       skip = false;
     }
+    // The OpenStreetMap map, and Leaflet with it, is only downloaded when it is the one in use.
+    const openStreetMap = async (): Promise<null> => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const { MapView } = await import('./map-view');
+          await gate;
+          this.use(new MapView(container, this.styleName, bottomInset, topInset));
+          break;
+        } catch {
+          await new Promise((resolve) => window.setTimeout(resolve, 2500)); // a network blip: once more
+        }
+      }
+      return null;
+    };
     if (googleConfigured() && !skip) {
       window.addEventListener('hx-google-failed', () => {
         try {
@@ -58,18 +79,16 @@ export class SmartMap implements MapEngine {
         }
         location.reload();
       });
-      this.ready = loadGoogle()
-        .then((g) => {
-          this.use(new GoogleMapView(g, container, this.styleName, bottomInset));
+      this.ready = calm
+        .then(loadGoogle)
+        .then(async (g) => {
+          await gate;
+          this.use(new GoogleMapView(g, container, this.styleName, bottomInset, topInset));
           return g;
         })
-        .catch(() => {
-          this.use(new MapView(container, this.styleName, bottomInset));
-          return null;
-        });
+        .catch(openStreetMap);
     } else {
-      this.use(new MapView(container, style, bottomInset));
-      this.ready = Promise.resolve(null);
+      this.ready = openStreetMap();
     }
   }
 

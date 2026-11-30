@@ -10,6 +10,8 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- The map's host: opening the connection now saves a moment when the map loads. -->
+    <link rel="preconnect" href="https://maps.googleapis.com" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -143,6 +145,8 @@
                     <button type="button" class="chip" role="radio" data-value="3000">3 km</button>
                     <button type="button" class="chip" role="radio" data-value="5000">5 km</button>
                     <button type="button" class="chip" role="radio" data-value="10000">10 km</button>
+                    <button type="button" class="chip" role="radio" data-value="15000">15 km</button>
+                    <button type="button" class="chip" role="radio" data-value="25000">25 km</button>
                   </div>
                   <p class="field-label" id="timeLabel">…or this long before I arrive</p>
                   <div class="chips" role="radiogroup" aria-labelledby="timeLabel" id="timeGroup">
@@ -152,6 +156,8 @@
                     <button type="button" class="chip" role="radio" data-value="15">15 min</button>
                     <button type="button" class="chip" role="radio" data-value="20">20 min</button>
                     <button type="button" class="chip" role="radio" data-value="30">30 min</button>
+                    <button type="button" class="chip" role="radio" data-value="45">45 min</button>
+                    <button type="button" class="chip" role="radio" data-value="60">1 hour</button>
                   </div>
                   <p class="hint">Whichever comes first. Time uses your bus's real pace.</p>
                   <p class="notice" id="thresholdWarn" role="alert" hidden></p>

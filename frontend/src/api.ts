@@ -146,6 +146,8 @@ async function request<T>(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
     });
+    // Any answer below 500 came from the Java server itself, so it is awake.
+    if (res.status < 500) serverAwake = true;
     const json = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) throw new ApiError(res.status, json.error ?? `Request failed (${res.status})`);
     return json as T;
@@ -201,8 +203,15 @@ async function photon(q: string, bias: Bias | null, signal?: AbortSignal): Promi
 }
 
 let wakeCall: Promise<boolean> | null = null;
+/** True once the Java server has answered anything: free hosting naps, and waking takes a while. */
+let serverAwake = false;
 
 export const api = {
+  /** Whether the server has answered since the app opened (false while it may still be waking up). */
+  get awake(): boolean {
+    return serverAwake;
+  },
+
   /**
    * Free hosting puts the server to sleep when nobody uses it, and waking it takes up to a minute.
    * The app pings it as it opens, so it is awake by the first search. True once it answers.

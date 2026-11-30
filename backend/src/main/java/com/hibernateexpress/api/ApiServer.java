@@ -517,7 +517,7 @@ public final class ApiServer {
   private TripSession createDemo(Place destination, TripSettings settings, LatLng user, long wall) {
     LatLng dest = destination.position();
     double timeNeed = settings.timeMin() > 0 ? settings.timeMin() * 60 * (42 / 3.6) * 1.6 : 0;
-    double offset = Geo.clamp(Math.max(Math.max(4000, settings.distanceM() * 2.2), timeNeed), 4000, 18_000);
+    double offset = Geo.clamp(Math.max(Math.max(4000, settings.distanceM() * 2.2), timeNeed), 4000, 60_000);
     double towards = user != null && Geo.haversine(dest, user) > 1000 ? Geo.bearing(dest, user) : 215;
     LatLng start = Geo.destinationPoint(dest, towards, offset);
     RouteData route;

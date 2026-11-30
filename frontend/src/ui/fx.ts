@@ -58,19 +58,32 @@ export function stagger(container: Element): void {
   [...container.children].forEach((child, i) => (child as HTMLElement).style.setProperty('--i', String(i)));
 }
 
-/** Types text out letter by letter. */
-export async function typewriter(el: HTMLElement, text: string, cps = 30): Promise<void> {
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Types text out letter by letter, after `delayMs`. The whole text is laid out from the start
+ * (the part not typed yet is invisible), so nothing around it moves while it types.
+ */
+export async function typewriter(el: HTMLElement, text: string, cps = 30, delayMs = 0): Promise<void> {
   if (prefersReducedMotion()) {
     el.textContent = text;
     return;
   }
-  el.textContent = '';
+  const typed = document.createElement('span');
+  typed.className = 'typed';
+  const rest = document.createElement('span');
+  rest.style.visibility = 'hidden';
+  rest.textContent = text;
+  el.replaceChildren(typed, rest);
+  if (delayMs > 0) await pause(delayMs);
   el.classList.add('typing');
   for (const ch of text) {
-    el.textContent += ch;
-    await new Promise((r) => setTimeout(r, 1000 / cps));
+    typed.textContent += ch;
+    rest.textContent = (rest.textContent ?? '').slice(ch.length);
+    await pause(1000 / cps);
   }
   el.classList.remove('typing');
+  el.textContent = text;
 }
 
 /** Adds .in to .reveal elements as they scroll into view. */

@@ -85,11 +85,13 @@ interface InstallPromptEvent extends Event {
 
 type Tone = 'ok' | 'warn' | 'info';
 
-const DISTANCES = [500, 1000, 2000, 3000, 5000, 10_000];
-const TIMES = [0, 5, 10, 15, 20, 30];
+const DISTANCES = [500, 1000, 2000, 3000, 5000, 10_000, 15_000, 25_000];
+const TIMES = [0, 5, 10, 15, 20, 30, 45, 60];
 const DEFAULT_SETTINGS: Settings = { mode: 'road', distanceM: 2000, timeMin: 10, sound: 'classic', vibrate: true };
 /** Buses run slower than the cars routing engines model (the Java engine uses the same factor). */
 const BUS_FACTOR = 0.85;
+/** A request still unanswered after this long, with a server not heard from yet, means it is waking up. */
+const WAKING_AFTER_MS = 3500;
 const BASE_TITLE = document.title;
 const TAGLINE = 'Even Kumbhakaran won’t miss his stop now 😴';
 const DEMO_PLACE: Place = {
@@ -179,6 +181,7 @@ export class App {
   private previewState: 'idle' | 'loading' | 'error' = 'idle';
   private previewError = '';
   private previewCtrl: AbortController | null = null;
+  private previewSince = 0;
   private reverseCtrl: AbortController | null = null;
   private trip: ActiveTrip | null = null;
   private starting: 'live' | 'demo' | null = null;
@@ -205,6 +208,8 @@ export class App {
   private search!: SearchBox;
   /** Google's place search, once Google's map is up (when a Google key is configured). */
   private places: PlacesProvider | null = null;
+  /** Lets the map be drawn (it waits while the welcome screen covers it). */
+  private openMapGate: () => void = () => undefined;
 
   constructor() {
     this.sheet = new BottomSheet(el('sheet'), el('sheetHandle'), this.sheetBody, this.app, {
@@ -212,7 +217,10 @@ export class App {
       onChange: (snap) => this.onSnap(snap),
     });
     const style: MapStyle = loadJSON<MapStyle>(KEYS.mapStyle, 'dark') === 'light' ? 'light' : 'dark';
-    this.map = new SmartMap(el('map'), style, () => this.sheet.visibleHeight);
+    // On a first visit the welcome screen covers the map, so the map is drawn when that goes.
+    const firstVisit = !loadJSON<boolean>(KEYS.intro, false);
+    const behindIntro = firstVisit ? new Promise<void>((resolve) => (this.openMapGate = resolve)) : undefined;
+    this.map = new SmartMap(el('map'), style, () => this.sheet.visibleHeight, () => this.mapTop(), behindIntro);
     void this.map.google().then((g) => {
       if (g) this.places = googlePlaces(g);
     });
@@ -323,6 +331,20 @@ export class App {
     return h;
   }
 
+  /** True while the road distance has been loading a while and the server hasn't answered anything yet. */
+  private serverWaking(): boolean {
+    return this.previewState === 'loading' && !api.awake && Date.now() - this.previewSince >= WAKING_AFTER_MS;
+  }
+
+  /**
+   * Where the map's free area starts: below the top bar (and the search box while planning),
+   * with room for a pin to stand, so the stop is never tucked behind the search box.
+   */
+  private mapTop(): number {
+    const bar = this.trip ? this.app.querySelector<HTMLElement>('.topbar') : el('search');
+    return (bar ? bar.offsetTop + bar.offsetHeight : 70) + 56;
+  }
+
   private revealSheet(): void {
     this.sheet.setSnap(this.destination || this.hasRecents() ? 'half' : 'peek');
   }
@@ -394,14 +416,14 @@ export class App {
     bindRadio(el('distGroup'), (value) => {
       this.settings.distanceM = Number(value);
       this.saveSettings();
-      const quip = { 500: 'Living on the edge 😅', 5000: 'Plenty of time to wake up ☕', 10000: 'Early bird gets the stop 🐦' }[this.settings.distanceM];
+      const quip = ({ 500: 'Living on the edge 😅', 5000: 'Plenty of time to wake up ☕', 10000: 'Early bird gets the stop 🐦', 15000: 'Long-haul mode 🛣️', 25000: 'A whole town early 🏙️' } as Record<number, string>)[this.settings.distanceM];
       const chip = el('distGroup').querySelector(`[data-value="${value}"]`);
       if (quip && chip) bubble(chip, quip, { ms: 1900 });
     });
     bindRadio(el('timeGroup'), (value) => {
       this.settings.timeMin = Number(value);
       this.saveSettings();
-      const quip = { 0: 'Distance only, got it 📏', 5: 'Speed-run wake up ⚡', 30: 'Time for a full dream 🛌' }[this.settings.timeMin];
+      const quip = ({ 0: 'Distance only, got it 📏', 5: 'Speed-run wake up ⚡', 30: 'Time for a full dream 🛌', 45: 'Time to find your chappals 🩴', 60: 'One hour warning, boss 🫡' } as Record<number, string>)[this.settings.timeMin];
       const chip = el('timeGroup').querySelector(`[data-value="${value}"]`);
       if (quip && chip) bubble(chip, quip, { ms: 1900 });
     });
@@ -575,6 +597,11 @@ export class App {
     this.previewCtrl = ctrl;
     const from = { lat: fix.lat, lng: fix.lng };
     this.previewState = 'loading';
+    this.previewSince = Date.now();
+    // Free hosting naps: if the server hasn't answered yet, say why this is taking a while.
+    window.setTimeout(() => {
+      if (this.previewCtrl === ctrl && !api.awake) this.renderDestination();
+    }, WAKING_AFTER_MS + 50);
     this.renderDestination();
     try {
       const route = await api.route(from, dest, ctrl.signal);
@@ -672,7 +699,7 @@ export class App {
       ? `rail|${this.userFix ? Math.round(haversine(this.userFix, dest) / 50) : 'nofix'}`
       : !this.userFix
         ? 'road|nofix'
-        : `road|${this.previewState}|${this.preview?.key === placeKey(dest) ? this.preview.route.length : ''}|${this.previewError}`;
+        : `road|${this.previewState}|${this.preview?.key === placeKey(dest) ? this.preview.route.length : ''}|${this.previewError}|${this.serverWaking()}`;
     if (target.dataset.sig === sig) return;
     target.dataset.sig = sig;
     target.replaceChildren();
@@ -721,6 +748,7 @@ export class App {
       const loading = document.createElement('span');
       loading.className = 'metric-loading';
       loading.setAttribute('aria-label', 'Measuring the road distance');
+      if (this.serverWaking()) note('Waking up the server — up to a minute after a quiet spell 😴');
       target.append(loading);
       return;
     }
@@ -948,9 +976,23 @@ export class App {
     this.starting = demo ? 'demo' : 'live';
     this.updatePlanState();
     this.enterRide(trip);
+    // Free hosting naps: when the server takes its time, say so instead of just waiting.
+    const waking = window.setTimeout(() => {
+      if (this.trip !== trip || this.starting === null || api.awake) return;
+      el('remainLabel').textContent = 'waking up the server…';
+      this.setStatus(
+        'info',
+        demo
+          ? 'Waking up the server — up to a minute after a quiet spell 😴 The demo starts right after.'
+          : 'Waking up the server — up to a minute after a quiet spell 😴 If it takes long, your phone starts tracking on its own.',
+        'locating',
+        'WAKING',
+      );
+    }, WAKING_AFTER_MS);
     try {
       await client.start();
     } catch (err) {
+      window.clearTimeout(waking);
       if (this.trip !== trip) return;
       this.trip = null;
       this.starting = null;
@@ -965,6 +1007,7 @@ export class App {
       this.toast(message, 'bad', 7000);
       return;
     }
+    window.clearTimeout(waking);
     this.starting = null;
     this.updatePlanState();
     if (this.trip !== trip) return;
@@ -1396,6 +1439,8 @@ export class App {
   private setNight(on: boolean): void {
     this.nightMode = on;
     el('nightOverlay').hidden = !on;
+    // What's under the black screen stops being drawn and animated (see .is-night in main.css).
+    this.app.classList.toggle('is-night', on);
     const trip = this.trip;
     if (trip?.state) {
       if (on) this.renderNight(trip, trip.state);
@@ -1458,11 +1503,13 @@ export class App {
     if (loadJSON<boolean>(KEYS.intro, false)) return false;
     const intro = el('intro');
     intro.hidden = false;
-    const tagline = el('introTagline');
-    window.setTimeout(() => void typewriter(tagline, TAGLINE, 28), prefersReducedMotion() ? 0 : 1300);
+    void typewriter(el('introTagline'), TAGLINE, 28, 1300);
+    // The map waits behind this screen; a finger going down on the button gives it a head start.
+    el('introGo').addEventListener('pointerdown', () => this.openMapGate(), { once: true });
     el('introGo').addEventListener(
       'click',
       () => {
+        this.openMapGate();
         saveJSON(KEYS.intro, true);
         haptic(15);
         intro.classList.add('leaving');
@@ -1495,6 +1542,7 @@ export class App {
       about.hidden = false;
       this.app.classList.add('about-open');
       el('aboutBody').scrollTop = 0;
+      this.hideToast(); // a message about the trip would sit on top of this page
       if (!revealed) {
         revealed = true;
         revealOnScroll(el('aboutBody'));

@@ -96,16 +96,38 @@ const KINDS: [Place['kind'], string[]][] = [
 
 const GENERIC = new Set(['point_of_interest', 'establishment', 'political', 'geocode']);
 
-function kindOf(types: string[]): Place['kind'] {
-  for (const [kind, names] of KINDS) if (types.some((t) => names.includes(t))) return kind;
-  return 'poi';
+/**
+ * Google often gives a bus stand nothing more exact than "transportation service". For a bus-stop
+ * alarm the name settles it: "Hanamkonda Bus Station" is a bus station whatever its types say.
+ */
+const NAME_HINTS: [Place['kind'], string, RegExp][] = [
+  ['bus', 'Bus station', /\bbus\s*(stand|station|stop|depot|terminal|terminus|bay|complex)\b|\b(isbt|mgbs|jbs)\b/i],
+  ['train', 'Railway station', /\b(railway|rail|train|metro)\s*(station|junction|halt)\b/i],
+  ['airport', 'Airport', /\b(airport|aerodrome)\b/i],
+];
+
+/** The app's icon kind and a short label ("Bus station") for a Google place. */
+export function classify(types: string[], name = ''): { kind: Place['kind']; category: string } {
+  let kind: Place['kind'] = 'poi';
+  for (const [k, names] of KINDS) {
+    if (types.some((t) => names.includes(t))) {
+      kind = k;
+      break;
+    }
+  }
+  if (kind === 'poi') {
+    const hint = NAME_HINTS.find(([, , re]) => re.test(name));
+    if (hint) return { kind: hint[0], category: hint[1] };
+  }
+  const t = types.find((x) => !GENERIC.has(x));
+  if (!t) return { kind, category: '' };
+  const words = t.replace(/_level_\d/, '').replace(/_/g, ' ');
+  return { kind, category: words.charAt(0).toUpperCase() + words.slice(1) };
 }
 
-function categoryOf(types: string[]): string {
-  const t = types.find((x) => !GENERIC.has(x));
-  if (!t) return '';
-  const words = t.replace(/_level_\d/, '').replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
+/** Google's addresses often start with a plus code ("2H38+4GW, Kakaji Nagar…"): nobody reads those. */
+export function tidyAddress(address: string): string {
+  return address.replace(/^\s*[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\b[\s,]*/i, '').trim();
 }
 
 /**
@@ -129,13 +151,12 @@ export function googlePlaces(g: Google): PlacesProvider {
         const p = s.placePrediction;
         if (!p) continue;
         predictions.set(p.placeId, p);
-        const types: string[] = p.types ?? [];
+        const name: string = p.mainText?.text ?? p.text?.text ?? '';
         out.push({
           id: p.placeId,
-          name: p.mainText?.text ?? p.text?.text ?? '',
-          detail: p.secondaryText?.text ?? '',
-          kind: kindOf(types),
-          category: categoryOf(types),
+          name,
+          detail: tidyAddress(p.secondaryText?.text ?? ''),
+          ...classify(p.types ?? [], name),
           distanceM: typeof p.distanceMeters === 'number' ? p.distanceMeters : null,
         });
       }
@@ -147,14 +168,13 @@ export function googlePlaces(g: Google): PlacesProvider {
       const place = prediction ? prediction.toPlace() : new GPlace({ id });
       await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location', 'types'] });
       token = null; // the session ends with the pick
-      const types: string[] = place.types ?? [];
+      const name: string = place.displayName ?? '';
       return {
-        name: place.displayName ?? '',
-        detail: place.formattedAddress ?? '',
+        name,
+        detail: tidyAddress(place.formattedAddress ?? ''),
         lat: place.location.lat(),
         lng: place.location.lng(),
-        kind: kindOf(types),
-        category: categoryOf(types),
+        ...classify(place.types ?? [], name),
       } as Place;
     },
   };

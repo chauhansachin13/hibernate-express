@@ -1,4 +1,6 @@
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import '../styles/leaflet.css';
 import type { Fix } from '../core/fix';
 import type { LatLng } from '../core/geo';
 import type { RoutePath } from '../core/route-path';
@@ -61,9 +63,12 @@ export class MapView {
   private following = true;
   private autoUntil = 0;
   private readonly bottomInset: () => number;
+  /** How far down the top bar and search box cover the map, plus the height of a pin. */
+  private readonly topInset: () => number;
 
-  constructor(container: HTMLElement, style: MapStyle, bottomInset: () => number) {
+  constructor(container: HTMLElement, style: MapStyle, bottomInset: () => number, topInset: () => number = () => 120) {
     this.bottomInset = bottomInset;
+    this.topInset = topInset;
     this.map = L.map(container, {
       zoomControl: false,
       attributionControl: true,
@@ -302,7 +307,7 @@ export class MapView {
   }
 
   private padding(): { paddingTopLeft: L.PointTuple; paddingBottomRight: L.PointTuple } {
-    return { paddingTopLeft: [40, 120], paddingBottomRight: [40, this.bottomInset() + 40] };
+    return { paddingTopLeft: [40, this.topInset()], paddingBottomRight: [40, this.bottomInset() + 40] };
   }
 
   fit(points: LatLng[], maxZoom = 16): void {
@@ -327,7 +332,7 @@ export class MapView {
     const size = this.map.getSize();
     const pt = this.map.latLngToContainerPoint(tuple(p));
     const bottom = size.y - this.bottomInset() - 50;
-    if (pt.y < 150 || pt.y > bottom || pt.x < 30 || pt.x > size.x - 30) this.focus(p, this.map.getZoom());
+    if (pt.y < this.topInset() || pt.y > bottom || pt.x < 30 || pt.x > size.x - 30) this.focus(p, this.map.getZoom());
   }
 
   /** Keeps both the rider and the stop in view, zooming in as they get closer. */
@@ -335,7 +340,7 @@ export class MapView {
     if (!this.following) return;
     const both = L.latLngBounds([tuple(p), tuple(stop)]);
     const size = this.map.getSize();
-    const inner = L.bounds(L.point(40, 130), L.point(size.x - 40, size.y - this.bottomInset() - 30));
+    const inner = L.bounds(L.point(40, this.topInset()), L.point(size.x - 40, size.y - this.bottomInset() - 30));
     const a = this.map.latLngToContainerPoint(tuple(p));
     const b = this.map.latLngToContainerPoint(tuple(stop));
     const wanted = Math.min(16, this.map.getBoundsZoom(both, false, L.point(110, this.bottomInset() + 200)));

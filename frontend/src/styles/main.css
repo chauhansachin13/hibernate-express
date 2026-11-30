@@ -226,51 +226,6 @@ a {
   pointer-events: none;
 }
 
-.leaflet-container {
-  font-family: var(--font);
-  background: #0b1220;
-  outline: none;
-}
-
-.leaflet-tile-pane {
-  transition: filter 0.7s ease;
-}
-
-/* Night-friendly map: OpenStreetMap tiles inverted into a dark, low-glare style. */
-.leaflet-container[data-style='dark'] .leaflet-tile-pane {
-  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.55);
-}
-
-.leaflet-container[data-style='light'] .leaflet-tile-pane {
-  filter: invert(0) hue-rotate(0deg) brightness(1) contrast(1) saturate(0.95);
-}
-
-/* Follows the bottom sheet frame by frame (sheet.ts sets --sheet-visible on it). */
-.leaflet-bottom {
-  transform: translate3d(0, calc(-1 * var(--sheet-visible, 260px)), 0);
-  will-change: transform;
-}
-
-.app[data-snap='full'] .leaflet-bottom {
-  opacity: 0;
-}
-
-.leaflet-control-attribution.leaflet-control {
-  margin: 0 0 6px 8px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: rgba(6, 11, 20, 0.66);
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.6;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-
-.leaflet-control-attribution a {
-  color: var(--text-2);
-}
-
 /* Destination pin: drops in, squashes, bounces, then bobs with a ripple on the ground. */
 .hx-dest {
   overflow: visible;
@@ -2338,11 +2293,16 @@ path.hx-route-glow {
   font-weight: 750;
 }
 
-.typing::after {
-  content: '▍';
-  margin-left: 2px;
-  color: var(--accent);
-  animation: blink 0.8s steps(2) infinite;
+/* The caret is a shadow at the end of what's typed so far: it takes no room, so nothing shifts. */
+.typing .typed {
+  box-shadow: 3px 0 0 var(--accent);
+  animation: caret-blink 0.8s steps(2) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    box-shadow: 3px 0 0 rgba(45, 212, 191, 0.25);
+  }
 }
 
 .intro-points {
@@ -4283,5 +4243,64 @@ path.hx-route-glow {
   }
   100% {
     transform: none;
+  }
+}
+
+/* ================================================================= battery
+   Night mode: what's under the black screen is neither drawn nor animated. That, and the dark
+   pixels, is what saves the battery. (Hidden once the black has faded in; shown again at once.) */
+.app.is-night :is(.map, .map-scrim, .topbar, .search, .map-fabs, .sheet) {
+  visibility: hidden;
+  transition: visibility 0s 0.7s;
+}
+
+.app.is-night :is(.map, .topbar, .search, .map-fabs, .sheet),
+.app.is-night :is(.map, .topbar, .search, .map-fabs, .sheet) *,
+.app.is-night :is(.map, .topbar, .search, .map-fabs, .sheet) *::before,
+.app.is-night :is(.map, .topbar, .search, .map-fabs, .sheet) *::after {
+  animation-play-state: paused !important;
+}
+
+/* ================================================================== polish */
+
+/* A long stop name on the ride screen wraps onto a second line before it is cut off. */
+.ride-dest h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The moving stripes on the progress bar are a strip sliding sideways (a transform, which the
+   phone's graphics chip does by itself) instead of a background repainted on every frame. */
+.track-fill {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(90deg, #14b8a6, #5eead4);
+  animation: none;
+}
+
+.track-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -20px;
+  background: linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.2) 25%,
+      transparent 25%,
+      transparent 50%,
+      rgba(255, 255, 255, 0.2) 50%,
+      rgba(255, 255, 255, 0.2) 75%,
+      transparent 75%,
+      transparent
+    )
+    0 0 / 20px 20px;
+  animation: stripes-slide 0.8s linear infinite;
+}
+
+@keyframes stripes-slide {
+  to {
+    transform: translateX(20px);
   }
 }

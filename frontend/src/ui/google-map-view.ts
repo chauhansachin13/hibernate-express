@@ -43,6 +43,8 @@ export class GoogleMapView {
   private readonly g: Google;
   private readonly container: HTMLElement;
   private readonly bottomInset: () => number;
+  /** How far down the top bar and search box cover the map, plus the height of a pin. */
+  private readonly topInset: () => number;
   private map: any;
   private overlay: any;
   private styleName: MapStyle;
@@ -69,10 +71,11 @@ export class GoogleMapView {
   private following = true;
   private autoUntil = 0;
 
-  constructor(g: Google, container: HTMLElement, style: MapStyle, bottomInset: () => number) {
+  constructor(g: Google, container: HTMLElement, style: MapStyle, bottomInset: () => number, topInset: () => number = () => 120) {
     this.g = g;
     this.container = container;
     this.bottomInset = bottomInset;
+    this.topInset = topInset;
     this.styleName = style;
     this.create({ lat: 22.6, lng: 79.2 }, 5);
   }
@@ -314,7 +317,7 @@ export class GoogleMapView {
   }
 
   private padding(): { top: number; right: number; bottom: number; left: number } {
-    return { top: 120, right: 40, bottom: this.bottomInset() + 40, left: 40 };
+    return { top: this.topInset(), right: 40, bottom: this.bottomInset() + 40, left: 40 };
   }
 
   fit(points: LatLng[], maxZoom = 16): void {
@@ -354,7 +357,7 @@ export class GoogleMapView {
     const pt = this.pixel(p);
     const w = this.container.clientWidth;
     const bottom = this.container.clientHeight - this.bottomInset() - 50;
-    if (!pt || pt.y < 150 || pt.y > bottom || pt.x < 30 || pt.x > w - 30) this.focus(p, this.map.getZoom());
+    if (!pt || pt.y < this.topInset() || pt.y > bottom || pt.x < 30 || pt.x > w - 30) this.focus(p, this.map.getZoom());
   }
 
   /** Keeps both the rider and the stop in view, zooming in as they get closer. */
@@ -364,7 +367,7 @@ export class GoogleMapView {
     const b = this.pixel(stop);
     const w = this.container.clientWidth;
     const h = this.container.clientHeight - this.bottomInset() - 30;
-    const inside = (q: { x: number; y: number } | null) => q !== null && q.x >= 40 && q.x <= w - 40 && q.y >= 130 && q.y <= h;
+    const inside = (q: { x: number; y: number } | null) => q !== null && q.x >= 40 && q.x <= w - 40 && q.y >= this.topInset() && q.y <= h;
     const close = a && b ? Math.hypot(a.x - b.x, a.y - b.y) < Math.min(w, h) * 0.3 : false;
     if (!inside(a) || !inside(b) || close) this.fit([p, stop], 16);
   }
