@@ -502,6 +502,19 @@
             </button>
           </div>
 
+          <!-- Shown once to people who used the app before these arrived -->
+          <dialog id="newsDialog" class="dialog news-dialog" aria-labelledby="newsTitle">
+            <h3 id="newsTitle">What&rsquo;s new ✨</h3>
+            <ul class="news-list">
+              <li><span aria-hidden="true">🗣️</span><div><strong>The alarm talks</strong>It says your stop and how far, in English, हिन्दी or తెలుగు.</div></li>
+              <li><span aria-hidden="true">👨‍👩‍👧</span><div><strong>Share your ride</strong>Family can follow your bus live on a map.</div></li>
+              <li><span aria-hidden="true">⭐</span><div><strong>Saved places</strong>Home and College, one tap away.</div></li>
+              <li><span aria-hidden="true">🧠</span><div><strong>Kumbhakaran test</strong>A tiny sum before the alarm switches off.</div></li>
+              <li><span aria-hidden="true">🌙</span><div><strong>Dims by itself</strong>Saves battery while you sleep.</div></li>
+            </ul>
+            <button id="newsOk" class="btn btn-primary btn-xl" type="button">Nice, let&rsquo;s go</button>
+          </dialog>
+
           <dialog id="shareDialog" class="dialog share-dialog" aria-labelledby="shareTitle">
             <h3 id="shareTitle">Share your ride 👨‍👩‍👧</h3>
             <p>Anyone with this link can follow your bus on a map and see when you&rsquo;ll arrive, until the trip ends. They can only watch.</p>

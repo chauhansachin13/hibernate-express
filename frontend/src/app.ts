@@ -121,6 +121,8 @@ const DEFAULT_SETTINGS: Settings = {
 };
 /** A live ride nobody has touched for this long goes to night mode by itself. */
 const AUTO_NIGHT_AFTER_MS = 60_000;
+/** Raised when there is something new worth telling people who already use the app. */
+const NEWS_VERSION = 2;
 /** Buses run slower than the cars routing engines model (the Java engine uses the same factor). */
 const BUS_FACTOR = 0.85;
 /** A request still unanswered after this long, with a server not heard from yet, means it is waking up. */
@@ -307,6 +309,26 @@ export class App {
     void this.autoLocate();
     this.takeSharedPlace();
     this.watchBattery();
+    this.showNewsOnce(introShown);
+  }
+
+  /**
+   * "What's new", once, for people who used the app before the latest features arrived. Someone
+   * new has just read the welcome screen, and someone with a trip to resume has no time for it.
+   */
+  private showNewsOnce(firstVisit: boolean): void {
+    const seen = loadJSON<number>(KEYS.seen, 0);
+    if (firstVisit) {
+      saveJSON(KEYS.seen, NEWS_VERSION);
+      return;
+    }
+    const dialog = el<HTMLDialogElement>('newsDialog');
+    if (seen >= NEWS_VERSION || !el('resumeBar').hidden || typeof dialog.showModal !== 'function') return;
+    el('newsOk').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => saveJSON(KEYS.seen, NEWS_VERSION));
+    window.setTimeout(() => {
+      if (!this.trip && !this.searchFocused && !dialog.open) dialog.showModal();
+    }, 900);
   }
 
   private watchBattery(): void {
