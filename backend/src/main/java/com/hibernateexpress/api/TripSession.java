@@ -54,6 +54,19 @@ public final class TripSession {
     return lastSeen;
   }
 
+  // ------------------------------------------------- sharing: a link that can only watch
+
+  private volatile String shareToken;
+
+  /** The token of the link the rider shared, or null while the trip is private. */
+  public String shareToken() {
+    return shareToken;
+  }
+
+  void setShareToken(String token) {
+    shareToken = token;
+  }
+
   void touch(long wall) {
     lastSeen = wall;
   }

@@ -81,6 +81,10 @@ interface ActiveTrip {
   joke: string;
   /** Times snooze was pressed on this ride (for the nap stats). */
   snoozes: number;
+  /** The token of this ride's watch-only link, once the rider has asked for one. */
+  shareToken?: string;
+  /** The server's word on whether a link is out. */
+  shared?: boolean;
 }
 
 interface Preview {
@@ -165,6 +169,16 @@ const placeKey = (p: LatLng) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
 const spokenName = (place: Place) => (place.kind === 'pin' && /^dropped pin$/i.test(place.name) ? '' : place.name);
 /** "about 7 min" / "under a minute" */
 const etaPhrase = (sec: number) => (sec < 60 ? 'under a minute' : `about ${formatDuration(sec)}`);
+/**
+ * Time left as the alarm counts it. The time alarm goes by the bus's quickest recent pace, so that
+ * it errs early; when it rings, its message gives that same shorter figure, not the calmer average
+ * on the ride screen (a "10 minute" alarm that says "about 14 min" would look broken).
+ */
+function alarmEtaSec(s: Snapshot): number | null {
+  const byPace = s.remaining !== null && s.paceMps !== null && s.paceMps > 0.7 ? s.remaining / s.paceMps : null;
+  if (s.etaSec === null) return byPace;
+  return byPace === null ? s.etaSec : Math.min(s.etaSec, byPace);
+}
 const alarmRule = (s: Settings) => `🔔 at ${formatDistance(s.distanceM)}${s.timeMin > 0 ? ` or ${s.timeMin} min` : ''}`;
 
 /** Restarts a one-shot CSS animation class. */
@@ -223,6 +237,8 @@ export class App {
   private screenOff: ScreenOffAlarm | null = null;
   /** Repeating emoji bursts while the alarm rings. */
   private ringFx = 0;
+  /** What the share dialog offers to send, while a ride's link is out. */
+  private shareMessage: { text: string; url: string } | null = null;
   /** Battery, where the browser tells (Android Chrome): a flat phone rings no alarm. */
   private battery: { level: number; charging: boolean } | null = null;
   private renderedDestKey = '';
@@ -1215,6 +1231,8 @@ export class App {
     el('rideEyebrow').textContent = trip.demo ? 'Demo ride to' : 'Heading to';
     el('rideDestName').textContent = trip.destination.name;
     el('alarmRule').textContent = alarmRule(trip.settings);
+    this.shareMessage = null;
+    this.renderShare(trip);
     const value = el('remainValue');
     delete value.dataset.value;
     value.textContent = '—';
@@ -1261,6 +1279,7 @@ export class App {
     this.hidePuzzle();
     this.alarm.stop();
     el('alarmOverlay').hidden = true;
+    if (el<HTMLDialogElement>('shareDialog').open) el<HTMLDialogElement>('shareDialog').close();
     this.setNight(false);
     void this.wakeLock.disable();
     void clearNotifications('hx-alarm');
@@ -1303,6 +1322,23 @@ export class App {
     });
     dialog.addEventListener('close', () => {
       if (dialog.returnValue === 'end') this.endTrip('Trip ended.');
+    });
+
+    const share = el<HTMLDialogElement>('shareDialog');
+    el('shareRideBtn').addEventListener('click', () => void this.openShare());
+    el('shareDone').addEventListener('click', () => share.close());
+    el('shareCopy').addEventListener('click', () => {
+      if (this.shareMessage) void this.copyLink(this.shareMessage.url);
+    });
+    el('shareMore').hidden = typeof navigator.share !== 'function';
+    el('shareMore').addEventListener('click', () => {
+      const m = this.shareMessage;
+      if (m) void navigator.share({ title: 'Follow my ride', text: m.text, url: m.url }).catch(() => undefined);
+    });
+    el('shareStop').addEventListener('click', () => void this.stopShare());
+    // A tap on the dimmed area around the dialog closes it.
+    share.addEventListener('click', (e) => {
+      if (e.target === share) share.close();
     });
 
     el('awakeBtn').addEventListener('click', () => {
@@ -1415,6 +1451,9 @@ export class App {
   private renderRide(trip: ActiveTrip, state: TripState): void {
     const s = state.snapshot;
     this.renderChecks();
+    // The server says whether a link is out (so a reloaded page knows too).
+    if (state.snapshot.shared !== undefined) trip.shared = state.snapshot.shared;
+    this.renderShare(trip);
 
     const value = el('remainValue');
     const unit = el('remainUnit');
@@ -1577,6 +1616,8 @@ export class App {
     // A modal "End this trip?" would sit on top of the alarm and block its buttons.
     const dialog = el<HTMLDialogElement>('endDialog');
     if (dialog.open) dialog.close('cancel');
+    const sharing = el<HTMLDialogElement>('shareDialog');
+    if (sharing.open) sharing.close();
     this.fillAlarmText(trip, state);
     // Leave night mode so you see the trip (not a black screen) after "I'm awake".
     if (this.nightMode) this.setNight(false);
@@ -1607,7 +1648,7 @@ export class App {
         () => {
           const now = this.trip === trip ? trip.state : null;
           if (!now || !trip.ringing) return null;
-          return announcement(lang, trip.ringing, spokenName(trip.destination), now.snapshot.remaining, now.snapshot.etaSec);
+          return announcement(lang, trip.ringing, spokenName(trip.destination), now.snapshot.remaining, alarmEtaSec(now.snapshot));
         },
         lang,
         (on) => this.alarm.duck(on),
@@ -1715,7 +1756,8 @@ export class App {
     const s = state.snapshot;
     const name = trip.destination.name;
     const dist = s.remaining !== null ? formatDistance(s.remaining) : 'A short way';
-    const eta = s.etaSec !== null ? etaPhrase(s.etaSec) : null;
+    const left = alarmEtaSec(s);
+    const eta = left !== null ? etaPhrase(left) : null;
     let eyebrow = 'Wake up!';
     let title = 'Your stop is coming up';
     let text = `${dist}${eta ? ` · ${eta}` : ''} to ${name}.`;
@@ -1893,7 +1935,8 @@ export class App {
   private bindShareAndInstall(): void {
     const url = `${location.origin}/`;
     el<HTMLAnchorElement>('whatsappLink').href = `https://wa.me/?text=${encodeURIComponent(`${SHARE_TEXT} ${url}`)}`;
-    el('shareBtn').addEventListener('click', () => void this.share(url));
+    // During a ride the share button shares the ride itself; otherwise it shares the app.
+    el('shareBtn').addEventListener('click', () => (this.trip ? void this.openShare() : void this.share(url)));
     el('copyLinkBtn').addEventListener('click', () => void this.copyLink(url));
     el('toast').addEventListener('click', () => this.hideToast());
 
@@ -1933,6 +1976,76 @@ export class App {
     } catch {
       this.toast(url, 'ok', 8000);
     }
+  }
+
+  // ------------------------------------------------------- sharing the ride
+
+  /**
+   * "Share my ride": a link for family to follow the bus on a map, with the distance and the
+   * arrival time. The link can only watch, and stops working when the trip ends.
+   */
+  private async openShare(): Promise<void> {
+    const trip = this.trip;
+    if (!trip) return;
+    const id = trip.client?.tripId;
+    if (!id || trip.client?.phoneOnly) {
+      this.toast("Sharing needs the internet. Your phone is tracking on its own right now — try again once it's back online.", 'warn', 6500);
+      return;
+    }
+    const button = el<HTMLButtonElement>('shareRideBtn');
+    button.disabled = true;
+    try {
+      trip.shareToken ??= (await api.shareTrip(id)).token;
+    } catch {
+      this.toast("Couldn't make a link just now. Check your internet and try again.", 'bad', 5000);
+      return;
+    } finally {
+      button.disabled = false;
+    }
+    if (this.trip !== trip || trip.ringing) return;
+    trip.shared = true;
+    const url = `${location.origin}/?watch=${trip.shareToken}`;
+    const left = trip.state?.snapshot.remaining;
+    const text = `I'm on my way to ${trip.destination.name} 🚌 Follow my ride live${left != null ? ` (${formatDistance(left)} to go)` : ''}:`;
+    this.shareMessage = { text, url };
+    el('shareLink').textContent = url.replace(/^https?:\/\//, '');
+    el<HTMLAnchorElement>('shareWhatsapp').href = `https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`;
+    this.renderShare(trip);
+    const dialog = el<HTMLDialogElement>('shareDialog');
+    if (typeof dialog.showModal !== 'function') {
+      void this.copyLink(url); // an old browser without dialogs: the link goes to the clipboard
+    } else if (!dialog.open) {
+      dialog.showModal();
+    }
+  }
+
+  private async stopShare(): Promise<void> {
+    const trip = this.trip;
+    const id = trip?.client?.tripId;
+    const dialog = el<HTMLDialogElement>('shareDialog');
+    if (dialog.open) dialog.close();
+    if (!trip || !id) return;
+    try {
+      await api.unshareTrip(id);
+    } catch {
+      this.toast("Couldn't switch sharing off. Check your internet and try again.", 'bad', 5000);
+      return;
+    }
+    trip.shareToken = undefined;
+    trip.shared = false;
+    this.shareMessage = null;
+    this.renderShare(trip);
+    this.toast('Sharing stopped. The old link no longer works.', 'ok', 4000);
+  }
+
+  /** The share button says whether a link is out. */
+  private renderShare(trip: ActiveTrip): void {
+    const on = !!trip.shareToken || trip.shared === true;
+    const button = el('shareRideBtn');
+    button.classList.toggle('is-sharing', on);
+    const label = on ? 'Sharing live · show the link' : 'Share my ride with family';
+    const text = el('shareRideLabel');
+    if (text.textContent !== label) text.textContent = label;
   }
 
   /** Signs the trip up for push, so the alarm still arrives if the phone pauses this page. */

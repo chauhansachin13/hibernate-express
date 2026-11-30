@@ -1,5 +1,6 @@
 package com.hibernateexpress.api;
 
+import com.hibernateexpress.trip.TripPhase;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.concurrent.ConcurrentHashMap;
@@ -9,10 +10,22 @@ import java.util.function.LongSupplier;
 /**
  * In-memory trips keyed by unguessable ids (the id is the only credential a trip has). Idle
  * trips are purged, and the total is capped so the server can't be filled up.
+ *
+ * <p>A rider can also hand out a <em>share token</em>: a second unguessable key that only lets
+ * its holder watch the trip. It can't be turned back into the trip id, so someone following
+ * along can never answer the alarm, end the trip or send positions.
  */
 public final class TripStore {
 
+  /** How a shared trip ended, kept a little while so a watcher sees "they arrived", not an error. */
+  public record Ended(String stop, boolean arrived, long at) {}
+
+  static final long ENDED_TTL_MS = 30 * 60_000L;
+  private static final int MAX_ENDED = 5000;
+
   private final ConcurrentHashMap<String, TripSession> sessions = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, String> shares = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, Ended> ended = new ConcurrentHashMap<>();
   private final SecureRandom random = new SecureRandom();
   private final LongSupplier wall;
   private final int maxSessions;
@@ -24,12 +37,16 @@ public final class TripStore {
     this.idleTtlMs = idleTtlMs;
   }
 
+  private String token() {
+    byte[] bytes = new byte[18];
+    random.nextBytes(bytes);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+  }
+
   public String add(TripSession session) {
     if (sessions.size() >= maxSessions) purge();
     if (sessions.size() >= maxSessions) throw new ApiError(503, "The server is busy, please try again in a minute");
-    byte[] bytes = new byte[18];
-    random.nextBytes(bytes);
-    String id = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    String id = token();
     sessions.put(id, session);
     return id;
   }
@@ -43,7 +60,7 @@ public final class TripStore {
 
   public void remove(String id) {
     TripSession session = sessions.remove(id);
-    if (session != null) session.engine().dispose();
+    if (session != null) retire(session);
   }
 
   public int size() {
@@ -60,13 +77,78 @@ public final class TripStore {
     return sessions.values().stream().anyMatch(s -> !s.isDemo());
   }
 
-  /** Drops trips nobody has looked at for a while. */
+  /** Drops trips nobody has looked at for a while, and old "how it ended" notes. */
   public void purge() {
-    long cutoff = wall.getAsLong() - idleTtlMs;
+    long now = wall.getAsLong();
+    long cutoff = now - idleTtlMs;
     sessions.entrySet().removeIf(e -> {
       boolean stale = e.getValue().lastSeen() < cutoff;
-      if (stale) e.getValue().engine().dispose();
+      if (stale) retire(e.getValue());
       return stale;
     });
+    ended.values().removeIf(note -> now - note.at() > ENDED_TTL_MS);
+  }
+
+  // ------------------------------------------------------------------- sharing a ride
+
+  /** The rider's share token for trip {@code id}: made on the first call, the same one after. */
+  public String share(String id) {
+    TripSession session = get(id);
+    synchronized (session) {
+      String token = session.shareToken();
+      if (token == null) {
+        token = token();
+        session.setShareToken(token);
+        shares.put(token, id);
+      }
+      return token;
+    }
+  }
+
+  /** Stops sharing: the old link stops working at once, and a new share gets a new link. */
+  public void unshare(String id) {
+    TripSession session = get(id);
+    synchronized (session) {
+      String token = session.shareToken();
+      if (token != null) shares.remove(token);
+      session.setShareToken(null);
+    }
+  }
+
+  /**
+   * The trip a share token points at, or null. Unlike {@link #get}, this does not count as the
+   * rider's phone being heard from: someone watching must not stop the screen-off alarm.
+   */
+  public TripSession watch(String token) {
+    String id = token == null ? null : shares.get(token);
+    return id == null ? null : sessions.get(id);
+  }
+
+  /** How the trip behind a share token ended, if it ended in the last half hour. */
+  public Ended ended(String token) {
+    Ended note = token == null ? null : ended.get(token);
+    return note != null && wall.getAsLong() - note.at() <= ENDED_TTL_MS ? note : null;
+  }
+
+  /** A trip is over: free its engine, and leave a note for anyone who was watching it. */
+  private void retire(TripSession session) {
+    String token;
+    synchronized (session) {
+      token = session.shareToken();
+      session.setShareToken(null);
+    }
+    if (token != null) {
+      shares.remove(token);
+      long now = wall.getAsLong();
+      boolean arrived = false;
+      try {
+        arrived = session.refresh(now).phase() == TripPhase.ARRIVED;
+      } catch (RuntimeException e) {
+        // The note still says the trip ended; only "arrived" stays unknown.
+      }
+      if (ended.size() >= MAX_ENDED) ended.clear();
+      ended.put(token, new Ended(session.destination().name(), arrived, now));
+    }
+    session.engine().dispose();
   }
 }

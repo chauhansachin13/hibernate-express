@@ -71,6 +71,9 @@ import java.util.logging.Logger;
  * POST   /api/trips/{id}/fixes {sentAt, fixes[], approachFired?, arrivalFired?}
  * POST   /api/trips/{id}/ack | /snooze
  * DELETE /api/trips/{id}
+ * POST   /api/trips/{id}/share                           a link to follow this ride (watch only)
+ * DELETE /api/trips/{id}/share                           take the link back
+ * GET    /api/watch/{token}?routeVersion=N               what the holder of a shared link sees
  * </pre>
  */
 public final class ApiServer {
@@ -315,6 +318,13 @@ public final class ApiServer {
         requireMethod(method, "POST");
         return coordinates(Json.object(readJson(ex)));
       }
+      case "watch" -> {
+        // GET /api/watch/{token}: a shared ride, for whoever was given its link (read-only).
+        requireMethod(method, "GET");
+        limit(ip);
+        if (parts.length != 2) throw ApiError.notFound("Unknown endpoint");
+        return watch(parts[1], intParam(query, "routeVersion", -1));
+      }
       case "trips" -> {
         return trips(ex, method, parts, query, ip);
       }
@@ -336,6 +346,15 @@ public final class ApiServer {
       if (method.equals("GET")) return SnapshotJson.of(session, session.refresh(wall), knownRoute, wall);
       if (method.equals("DELETE")) {
         trips.remove(parts[1]);
+        return Map.of("ok", true);
+      }
+      throw new ApiError(405, "Method not allowed");
+    }
+    if (parts.length == 3 && parts[2].equals("share")) {
+      // The link that lets family follow this ride (they can only watch). DELETE takes it back.
+      if (method.equals("POST")) return Map.of("token", trips.share(parts[1]));
+      if (method.equals("DELETE")) {
+        trips.unshare(parts[1]);
         return Map.of("ok", true);
       }
       throw new ApiError(405, "Method not allowed");
@@ -476,6 +495,25 @@ public final class ApiServer {
       m.put("ok", false);
       m.put("error", err.error());
     }
+    return m;
+  }
+
+  /**
+   * A shared ride as its watchers see it. A trip that ended in the last half hour answers with
+   * how it ended ("they arrived"); a link that was never shared, or was taken back, is a 404.
+   */
+  private Object watch(String token, int knownRoute) {
+    long wall = services.wallClock().getAsLong();
+    TripSession session = trips.watch(token);
+    if (session != null) return SnapshotJson.watching(session, session.refresh(wall), knownRoute, wall);
+    TripStore.Ended note = trips.ended(token);
+    if (note == null) throw ApiError.notFound("This ride is not being shared any more.");
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("state", "ended");
+    m.put("stop", Map.of("name", note.stop()));
+    m.put("arrived", note.arrived());
+    m.put("endedAt", note.at());
+    m.put("serverTime", wall);
     return m;
   }
 

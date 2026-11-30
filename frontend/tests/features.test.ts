@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { Place } from '../src/api';
+import type { Place, WatchLive } from '../src/api';
 import { announcement, isVoiceLang, spokenDistance, VOICES } from '../src/core/announce';
 import { makePuzzle } from '../src/core/puzzle';
 import { findSaved, removeSaved, sanitizeSaved, savedTitle, savePlace, type SavedPlace } from '../src/core/saved';
 import { addTrip, napRank, NO_STATS, sanitizeStats, sleptDistance, sleptTime } from '../src/core/stats';
+import { alarmRuleText, watchRemainLabel, watchStatus } from '../src/core/watch-view';
 import { classify, tidyAddress } from '../src/services/google';
 
 // The talking alarm, the wake-up puzzle, saved places and nap stats: everything the phone
@@ -220,5 +221,72 @@ describe("Google's places, tidied for this app", () => {
     expect(tidyAddress('7J9WXGMJ+2R Hyderabad, Telangana')).toBe('Hyderabad, Telangana');
     expect(tidyAddress('Main Road, Kazipet')).toBe('Main Road, Kazipet');
     expect(tidyAddress('')).toBe('');
+  });
+});
+
+describe('following a shared ride', () => {
+  const live = (over: Partial<WatchLive> = {}): WatchLive => ({
+    state: 'live',
+    stop: { name: 'NIT Warangal', detail: '', lat: 17.98, lng: 79.53, kind: 'education' },
+    phase: 'tracking',
+    mode: 'road',
+    remaining: 6200,
+    remainingIsEstimate: false,
+    progress: 0.4,
+    alarmProgress: 0.8,
+    etaSec: 700,
+    speedMps: 11,
+    gpsLost: false,
+    lastFixAgeMs: 900,
+    ringing: null,
+    snoozed: false,
+    approachFired: false,
+    along: 4000,
+    position: { lat: 17.95, lng: 79.5, accuracy: 9, heading: 40 },
+    alarm: { mode: 'road', distanceM: 2000, timeMin: 10 },
+    phoneQuietMs: 800,
+    routeVersion: 1,
+    demo: false,
+    timeScale: 1,
+    serverTime: 0,
+    ...over,
+  });
+
+  it('says the rider is probably asleep, and where the alarm is set', () => {
+    const s = watchStatus(live());
+    expect(s).toMatchObject({ tone: 'ok', pill: 'live', pillText: 'LIVE' });
+    expect(s.text).toBe('😴 Probably asleep. The alarm is set for 2.0 km before the stop, or 10 min before.');
+    expect(alarmRuleText({ distanceM: 500, timeMin: 0 })).toBe('500 m before the stop');
+  });
+
+  it('follows the alarm: ringing, snoozed, answered, arrived', () => {
+    expect(watchStatus(live({ ringing: 'distance', approachFired: true }))).toMatchObject({ tone: 'warn', pillText: 'ALARM' });
+    expect(watchStatus(live({ snoozed: true, approachFired: true })).text).toContain('snooze');
+    expect(watchStatus(live({ approachFired: true })).text).toContain('answered');
+    expect(watchStatus(live({ phase: 'arrived', ringing: 'arrival', approachFired: true }))).toMatchObject({
+      tone: 'ok',
+      pill: 'done',
+      text: "🎉 They've reached NIT Warangal.",
+    });
+  });
+
+  it('admits when it is only estimating', () => {
+    // The rider locked the phone: the server hasn't heard from it for a minute.
+    expect(watchStatus(live({ phoneQuietMs: 60_000 }))).toMatchObject({ tone: 'warn', pillText: 'ESTIMATE' });
+    expect(watchStatus(live({ gpsLost: true }))).toMatchObject({ tone: 'warn', pillText: 'ESTIMATE' });
+    // A demo ride has no phone to go quiet.
+    expect(watchStatus(live({ demo: true, phoneQuietMs: 60_000 }))).toMatchObject({ tone: 'ok', pill: 'demo', pillText: 'DEMO' });
+    // An alarm that is ringing matters more than how the position is known.
+    expect(watchStatus(live({ ringing: 'gps-lost', gpsLost: true })).pillText).toBe('ALARM');
+  });
+
+  it('waits politely before the trip is under way', () => {
+    expect(watchStatus(live({ phase: 'locating', remaining: null })).pillText).toBe('GPS');
+    expect(watchStatus(live({ phase: 'routing', remaining: null })).pillText).toBe('ROUTE');
+    expect(watchRemainLabel(live({ remaining: null }))).toBe('finding the bus…');
+    expect(watchRemainLabel(live())).toBe('by road to go');
+    expect(watchRemainLabel(live({ remainingIsEstimate: true }))).toBe('left (estimated)');
+    expect(watchRemainLabel(live({ mode: 'rail' }))).toBe('straight-line distance left');
+    expect(watchRemainLabel(live({ phase: 'arrived' }))).toBe('they made it');
   });
 });

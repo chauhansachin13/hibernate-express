@@ -446,6 +446,143 @@ class ApiServerTest {
     assertEquals(true, s.get("approachFired"));
   }
 
+  // --------------------------------------------------------------- sharing a ride
+
+  /** A trip's "last heard from its phone" time, read without counting as a call from the phone. */
+  long lastSeen(String id) {
+    long[] seen = {-1};
+    server.trips().forEach((key, session) -> {
+      if (key.equals(id)) seen[0] = session.lastSeen();
+    });
+    return seen[0];
+  }
+
+  @Test
+  void aSharedRideCanBeWatchedButNeverControlled() throws Exception {
+    LatLng origin = Geo.destinationPoint(DEST, 200, 9000);
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("destination", destination());
+    body.put("settings", settings(2000, 10));
+    body.put("origin", Map.of("lat", origin.lat(), "lng", origin.lng()));
+    String id = (String) call("POST", "/api/trips", body).json().get("tripId");
+
+    // Private until the rider shares it; sharing twice gives the same link.
+    assertEquals(false, call("GET", "/api/trips/" + id, null).json().get("shared"));
+    String token = (String) call("POST", "/api/trips/" + id + "/share", null).json().get("token");
+    assertNotNull(token);
+    assertFalse(token.equals(id), "the share token is a different key from the trip id");
+    assertTrue(token.length() >= 22, "long enough not to be guessed");
+    assertEquals(token, call("POST", "/api/trips/" + id + "/share", null).json().get("token"));
+    assertEquals(true, call("GET", "/api/trips/" + id, null).json().get("shared"));
+
+    // The phone reports where the bus is; whoever has the link sees it.
+    RouteLine road = new RouteLine(ROUTER.route(origin, DEST).join().points());
+    clock.addAndGet(10_000);
+    LatLng bus = road.pointAt(3000);
+    Map<String, Object> fix = Map.of("lat", bus.lat(), "lng", bus.lng(), "accuracy", 8, "speed", 10, "timestamp", clock.get());
+    call("POST", "/api/trips/" + id + "/fixes", Map.of("sentAt", clock.get(), "fixes", List.of(fix)));
+
+    Reply watch = call("GET", "/api/watch/" + token, null);
+    assertEquals(200, watch.status());
+    Map<String, Object> seen = watch.json();
+    assertEquals("live", seen.get("state"));
+    assertEquals("tracking", seen.get("phase"));
+    assertEquals("NIT Warangal", Json.object(seen.get("stop")).get("name"));
+    assertEquals(road.length() - 3000, (Double) seen.get("remaining"), 60);
+    Map<String, Object> position = Json.object(seen.get("position"));
+    assertTrue(Geo.haversine(new LatLng((Double) position.get("lat"), (Double) position.get("lng")), bus) < 30);
+    assertEquals(2000.0, Json.object(seen.get("alarm")).get("distanceM"));
+    assertEquals(false, seen.get("approachFired"));
+    Map<String, Object> route = Json.object(seen.get("route"));
+    assertTrue(Geo.haversine(Polyline.decode((String) route.get("polyline")).get(0), origin) < 5);
+    assertFalse(watch.raw().body().contains(id), "the trip id never reaches a watcher");
+
+    // The road is sent once, like to the rider's own phone.
+    int version = ((Double) seen.get("routeVersion")).intValue();
+    assertNull(call("GET", "/api/watch/" + token + "?routeVersion=" + version, null).json().get("route"));
+
+    // The token only watches: it is not a trip id, and the watch address takes nothing but GET.
+    assertEquals(404, call("GET", "/api/trips/" + token, null).status());
+    assertEquals(404, call("POST", "/api/trips/" + token + "/ack", null).status());
+    assertEquals(404, call("POST", "/api/trips/" + token + "/fixes", Map.of("fixes", List.of())).status());
+    assertEquals(404, call("DELETE", "/api/trips/" + token, null).status());
+    assertEquals(405, call("POST", "/api/watch/" + token, null).status());
+    assertEquals(405, call("DELETE", "/api/watch/" + token, null).status());
+    assertEquals(404, call("GET", "/api/watch/not-a-real-token", null).status());
+    assertEquals(404, call("GET", "/api/watch/" + token + "/extra", null).status());
+    assertEquals(405, call("PUT", "/api/trips/" + id + "/share", null).status());
+
+    // Someone watching is not the rider's phone: the "phone has gone quiet" clock keeps running,
+    // or a watcher would stop the screen-off alarm from being pushed.
+    long before = lastSeen(id);
+    clock.addAndGet(120_000);
+    Map<String, Object> later = call("GET", "/api/watch/" + token, null).json();
+    assertEquals(before, lastSeen(id));
+    assertTrue((Double) later.get("phoneQuietMs") >= 120_000);
+    assertEquals(true, later.get("remainingIsEstimate"), "with no fresh GPS the watcher is told this is an estimate");
+
+    // Taking the link back stops it at once, and sharing again makes a new link.
+    assertEquals(200, call("DELETE", "/api/trips/" + id + "/share", null).status());
+    assertEquals(404, call("GET", "/api/watch/" + token, null).status());
+    assertEquals(false, call("GET", "/api/trips/" + id, null).json().get("shared"));
+    String second = (String) call("POST", "/api/trips/" + id + "/share", null).json().get("token");
+    assertFalse(second.equals(token));
+    assertEquals(200, call("GET", "/api/watch/" + second, null).status());
+
+    // The rider ends the trip: watchers are told it ended (not an error), for half an hour.
+    assertEquals(200, call("DELETE", "/api/trips/" + id, null).status());
+    Reply over = call("GET", "/api/watch/" + second, null);
+    assertEquals(200, over.status());
+    assertEquals("ended", over.json().get("state"));
+    assertEquals(false, over.json().get("arrived"));
+    assertEquals("NIT Warangal", Json.object(over.json().get("stop")).get("name"));
+    clock.addAndGet(TripStore.ENDED_TTL_MS + 1000);
+    assertEquals(404, call("GET", "/api/watch/" + second, null).status());
+    assertEquals(404, call("POST", "/api/trips/" + id + "/share", null).status(), "an ended trip can't be shared");
+  }
+
+  @Test
+  void aWatcherSeesTheAlarmRingAndTheRideArrive() throws Exception {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("destination", destination());
+    body.put("settings", settings(2000, 0));
+    body.put("demo", true);
+    String id = (String) call("POST", "/api/trips", body).json().get("tripId");
+    String token = (String) call("POST", "/api/trips/" + id + "/share", null).json().get("token");
+
+    boolean sawRinging = false;
+    boolean sawAnswered = false;
+    boolean arrived = false;
+    double lastRemaining = Double.MAX_VALUE;
+    for (int second = 1; second <= 70 && !arrived; second++) {
+      clock.addAndGet(1000);
+      // Only the watcher asks: the simulated bus still moves, and the watcher sees every stage.
+      Map<String, Object> s = call("GET", "/api/watch/" + token, null).json();
+      assertEquals("live", s.get("state"));
+      assertEquals(true, s.get("demo"));
+      double remaining = (Double) s.get("remaining");
+      assertTrue(remaining <= lastRemaining + 1, "the bus only gets closer");
+      lastRemaining = remaining;
+      if ("distance".equals(s.get("ringing")) && !sawRinging) {
+        sawRinging = true;
+        assertTrue(remaining <= 2000);
+        // The rider answers on their own phone (with the trip id, which the watcher doesn't have).
+        call("POST", "/api/trips/" + id + "/ack", null);
+      } else if (sawRinging && s.get("ringing") == null && Boolean.TRUE.equals(s.get("approachFired"))) {
+        sawAnswered = true;
+      }
+      if ("arrived".equals(s.get("phase"))) arrived = true;
+    }
+    assertTrue(sawRinging, "the watcher saw the alarm ringing");
+    assertTrue(sawAnswered, "and saw that it was answered");
+    assertTrue(arrived, "and saw the bus arrive");
+
+    assertEquals(200, call("DELETE", "/api/trips/" + id, null).status());
+    Map<String, Object> over = call("GET", "/api/watch/" + token, null).json();
+    assertEquals("ended", over.get("state"));
+    assertEquals(true, over.get("arrived"));
+  }
+
   @Test
   void rejectsBadInputAndUnknownTrips() throws Exception {
     assertEquals(400, call("POST", "/api/trips", Map.of("settings", settings(2000, 0))).status());

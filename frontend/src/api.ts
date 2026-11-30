@@ -92,11 +92,54 @@ export interface Snapshot {
   routeKind: 'road' | 'direct' | null;
   routeProvider: string | null;
   route?: { version: number; polyline: string; length: number; kind: 'road' | 'direct' };
+  /** True while the rider is sharing this trip with a watch-only link. */
+  shared?: boolean;
   demo: boolean;
   timeScale: number;
   now: number;
   serverTime: number;
 }
+
+/** What someone following a shared ride sees (GET /api/watch/{token}): no trip id, nothing to control. */
+export interface WatchLive {
+  state: 'live';
+  stop: Place;
+  phase: TripPhase;
+  mode: TravelMode;
+  remaining: number | null;
+  remainingIsEstimate: boolean;
+  progress: number;
+  alarmProgress: number | null;
+  etaSec: number | null;
+  speedMps: number | null;
+  gpsLost: boolean;
+  lastFixAgeMs: number | null;
+  ringing: AlarmReason | null;
+  snoozed: boolean;
+  approachFired: boolean;
+  along: number | null;
+  /** Where to draw the bus (on the road when the server matched it there). */
+  position: { lat: number; lng: number; accuracy: number | null; heading: number | null } | null;
+  alarm: TripSettings;
+  /** How long since the rider's own phone called the server (a locked phone goes quiet). */
+  phoneQuietMs: number;
+  routeVersion: number;
+  route?: { version: number; polyline: string; length: number; kind: 'road' | 'direct' };
+  demo: boolean;
+  timeScale: number;
+  serverTime: number;
+}
+
+/** A shared ride that ended in the last half hour. */
+export interface WatchEnded {
+  state: 'ended';
+  stop: { name: string };
+  arrived: boolean;
+  endedAt: number;
+  serverTime: number;
+}
+
+export type WatchState = WatchLive | WatchEnded;
 
 export interface TripCreated {
   tripId: string;
@@ -314,6 +357,20 @@ export const api = {
 
   snooze(id: string, routeVersion: number) {
     return request<Snapshot>('POST', `/trips/${encodeURIComponent(id)}/snooze?routeVersion=${routeVersion}`);
+  },
+
+  /** A watch-only link for this trip (the same one each time until sharing is stopped). */
+  shareTrip(id: string) {
+    return request<{ token: string }>('POST', `/trips/${encodeURIComponent(id)}/share`);
+  },
+
+  unshareTrip(id: string) {
+    return request<{ ok: boolean }>('DELETE', `/trips/${encodeURIComponent(id)}/share`);
+  },
+
+  /** A shared ride, as whoever holds its link sees it. */
+  watch(token: string, routeVersion: number) {
+    return request<WatchState>('GET', `/watch/${encodeURIComponent(token)}?routeVersion=${routeVersion}`, undefined, { timeoutMs: 10_000 });
   },
 
   endTrip(id: string) {

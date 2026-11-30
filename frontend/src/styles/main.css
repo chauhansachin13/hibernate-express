@@ -4506,3 +4506,123 @@ path.hx-route-glow {
   font-weight: 650;
   line-height: 1.5;
 }
+
+/* ============================================================ sharing a ride */
+
+.share-ride {
+  width: 100%;
+  margin-top: 14px;
+}
+
+.share-ride.is-sharing {
+  border-color: rgba(45, 212, 191, 0.5);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+/* A small "on air" dot while the link is out. */
+.share-ride.is-sharing::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.2);
+}
+
+.share-ride.is-sharing .i {
+  display: none;
+}
+
+.share-ride + .ride-actions {
+  margin-top: 10px;
+}
+
+.share-dialog {
+  width: min(360px, calc(100vw - 32px));
+}
+
+.share-dialog p {
+  margin-bottom: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.share-dialog .share-link {
+  overflow: hidden;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 600 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.share-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.share-buttons .btn {
+  flex: 1 1 96px;
+  min-height: 46px;
+  padding-inline: 10px;
+}
+
+/* ====================================================== following a shared ride
+   The page behind a shared link: the map, and one card instead of the planner. */
+
+.app.is-watching :is(.search, .sheet, .cta, .intro, #locateBtn, #installBtn) {
+  display: none !important;
+}
+
+.watch {
+  position: absolute;
+  z-index: 600;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 16px calc(var(--safe-bottom) + 16px);
+  border-top: 1px solid var(--line-strong);
+  border-radius: 28px 28px 0 0;
+  background: linear-gradient(180deg, rgba(18, 31, 51, 0.97) 0, rgba(9, 16, 29, 0.99) 140px, var(--sheet-bg) 100%);
+  box-shadow: 0 -22px 60px -24px rgba(0, 0, 0, 0.9);
+  animation: rise-in 0.6s var(--ease-out) 0.15s backwards;
+}
+
+.watch .ride-dest h2 {
+  font-size: 20px;
+}
+
+.watch-updated {
+  min-height: 1.4em;
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.watch-updated[data-tone='warn'] {
+  color: var(--warm);
+}
+
+.watch-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.watch-actions .btn {
+  flex: 1;
+  min-height: 48px;
+  padding-inline: 12px;
+  text-decoration: none;
+}
