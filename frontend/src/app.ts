@@ -188,6 +188,17 @@ function alarmEtaSec(s: Snapshot): number | null {
 }
 const alarmRule = (s: Settings) => `🔔 at ${formatDistance(s.distanceM)}${s.timeMin > 0 ? ` or ${s.timeMin} min` : ''}`;
 
+/** Resolves once the fonts of the welcome screen are in, or after `maxMs` at the latest. */
+function fontsReady(maxMs: number): Promise<void> {
+  const fonts = document.fonts as FontFaceSet | undefined;
+  if (!fonts || typeof fonts.load !== 'function') return Promise.resolve();
+  const loaded = Promise.all([fonts.load('800 1em "Barlow Condensed"'), fonts.load('1em "Manrope Variable"')]).then(
+    () => undefined,
+    () => undefined,
+  );
+  return Promise.race([loaded, new Promise<void>((resolve) => window.setTimeout(resolve, maxMs))]);
+}
+
 /** Restarts a one-shot CSS animation class. */
 function replay(node: HTMLElement, className: string): void {
   node.classList.remove(className);
@@ -1927,7 +1938,10 @@ export class App {
   private showIntroIfFirstVisit(): boolean {
     if (loadJSON<boolean>(KEYS.intro, false)) return false;
     const intro = el('intro');
+    // The words wait (out of sight) for their fonts, so they don't jump when a stand-in is swapped.
+    intro.classList.add('await-fonts');
     intro.hidden = false;
+    void fontsReady(700).then(() => intro.classList.remove('await-fonts'));
     void typewriter(el('introTagline'), TAGLINE, 28, 1300);
     // The map waits behind this screen; a finger going down on the button gives it a head start.
     el('introGo').addEventListener('pointerdown', () => this.openMapGate(), { once: true });

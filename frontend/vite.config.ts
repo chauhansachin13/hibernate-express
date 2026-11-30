@@ -53,11 +53,37 @@ function precacheServiceWorker(): Plugin {
   };
 }
 
+/**
+ * Asks for the two fonts the first screen is written in straight away, alongside the CSS and the
+ * JavaScript. Left to be discovered later, they arrive after the text is on screen, and the
+ * headline jumps as it changes from the stand-in font to the real one.
+ */
+function preloadFirstFonts(): Plugin {
+  const first = /(barlow-condensed-latin-800-normal|manrope-latin-wght-normal)-[\w-]+\.woff2$/;
+  return {
+    name: 'hx-preload-first-fonts',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        return Object.keys(ctx.bundle ?? {})
+          .filter((file) => first.test(file))
+          .sort()
+          .map((file) => ({
+            tag: 'link',
+            attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `/${file}`, crossorigin: true },
+            injectTo: 'head' as const,
+          }));
+      },
+    },
+  };
+}
+
 /** The Java backend during development (`java -jar target/hibernate-express.jar serve`). */
 const API = process.env.HX_API ?? 'http://localhost:8080';
 
 export default defineConfig({
-  plugins: [precacheServiceWorker()],
+  plugins: [preloadFirstFonts(), precacheServiceWorker()],
   build: {
     target: 'es2022',
     sourcemap: false,

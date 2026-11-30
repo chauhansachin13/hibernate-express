@@ -4685,3 +4685,14 @@ path.hx-route-glow {
 .news-dialog .btn-xl {
   width: 100%;
 }
+
+/* The welcome screen's words stay out of sight, their entrance on hold, until their fonts are in
+   (a moment, at most). Shown in a stand-in font first, the headline would jump when it changed. */
+.intro.await-fonts .intro-copy {
+  visibility: hidden;
+}
+
+.intro.await-fonts .intro-copy,
+.intro.await-fonts .intro-copy * {
+  animation-play-state: paused !important;
+}
