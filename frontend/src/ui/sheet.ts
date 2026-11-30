@@ -117,9 +117,13 @@ export class BottomSheet {
     return this.current;
   }
 
-  /** Pixels of the sheet currently on screen. */
+  /**
+   * Pixels of the sheet on screen once it has settled at its snap point: what the map keeps
+   * clear. Not where it is mid-slide, and not zero while a search has it tucked away, or a stop
+   * picked from the search would be centred under the sheet that is about to come back.
+   */
   get visibleHeight(): number {
-    return Math.max(0, this.height - this.offset);
+    return this.visible()[this.current];
   }
 
   setSnap(snap: Snap, animate = true): void {

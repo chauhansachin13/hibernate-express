@@ -16,6 +16,7 @@ export class AlarmPlayer {
   private readonly urls = new Map<SoundId, string>();
   private ctx: AudioContext | null = null;
   private fallback: AudioBufferSourceNode | null = null;
+  private gain: GainNode | null = null;
   private vibrateTimer: number | null = null;
   private previewTimer: number | null = null;
   private playing = false;
@@ -80,9 +81,24 @@ export class AlarmPlayer {
     if (vibrate) this.startVibration();
   }
 
+  /**
+   * Turns the alarm down while the voice says where you are, and back up afterwards. (iPhones
+   * ignore a web page's volume changes; there the voice simply talks over the alarm.)
+   */
+  duck(on: boolean): void {
+    const level = on ? 0.12 : 1;
+    try {
+      this.audio.volume = level;
+    } catch {
+      // Volume can't be changed on this device.
+    }
+    if (this.gain && this.ctx) this.gain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.05);
+  }
+
   stop(): void {
     this.playing = false;
     this.clearPreview();
+    this.duck(false);
     this.audio.pause();
     try {
       this.audio.currentTime = 0;
@@ -132,7 +148,9 @@ export class AlarmPlayer {
       const source = this.ctx.createBufferSource();
       source.buffer = buffer;
       source.loop = true;
-      source.connect(this.ctx.destination);
+      this.gain ??= this.ctx.createGain();
+      this.gain.gain.value = 1;
+      source.connect(this.gain).connect(this.ctx.destination);
       source.start();
       this.fallback = source;
     } catch {

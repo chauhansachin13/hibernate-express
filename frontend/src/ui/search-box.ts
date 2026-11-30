@@ -17,6 +17,8 @@ export interface SearchBoxOptions {
   getUser?: () => LatLng | null;
   /** Shown when the box is focused but empty, like a map app's history. */
   getRecents?: () => Place[];
+  /** Saved places (Home, College…), listed above the recent stops. */
+  getSaved?: () => { emoji: string; text: string; place: Place }[];
   /** Google's place search, when the app runs on Google Maps (every place Google knows). */
   getPlaces?: () => PlacesProvider | null;
   onSelect: (place: Place) => void;
@@ -194,20 +196,39 @@ export class SearchBox {
   }
 
   private showRecents(): void {
-    const recents = this.o.getRecents?.() ?? [];
-    if (recents.length === 0 || document.activeElement !== this.o.input) {
+    const saved = this.o.getSaved?.() ?? [];
+    // A saved place doesn't need a second line under "Recent stops".
+    const recents = (this.o.getRecents?.() ?? []).filter((r) => !saved.some((s) => haversine(s.place, r) < 60));
+    if ((recents.length === 0 && saved.length === 0) || document.activeElement !== this.o.input) {
       this.rows = [];
       this.close();
       return;
     }
-    this.rows = recents.map((place) => ({ type: 'place', place }));
+    this.rows = [...saved.map((s) => s.place), ...recents].map((place) => ({ type: 'place', place }));
     this.active = -1;
     this.status = '';
-    const head = document.createElement('li');
-    head.className = 'search-head';
-    head.setAttribute('role', 'presentation');
-    head.textContent = 'Recent stops';
-    this.o.list.replaceChildren(head, ...recents.map((place, i) => this.option(place, '', i, 'i-history')));
+    const head = (text: string) => {
+      const li = document.createElement('li');
+      li.className = 'search-head';
+      li.setAttribute('role', 'presentation');
+      li.textContent = text;
+      return li;
+    };
+    const items: HTMLElement[] = [];
+    if (saved.length) {
+      items.push(head('Saved places'));
+      saved.forEach((s, i) => {
+        // "🏠 Home" with the place's own name underneath; a favourite keeps its name and address.
+        const named = s.text === s.place.name;
+        const shown: Place = { ...s.place, name: `${s.emoji} ${s.text}`, detail: named ? s.place.detail : s.place.name, category: undefined };
+        items.push(this.option(shown, '', i, 'i-star'));
+      });
+    }
+    if (recents.length) {
+      items.push(head('Recent stops'));
+      recents.forEach((place, i) => items.push(this.option(place, '', saved.length + i, 'i-history')));
+    }
+    this.o.list.replaceChildren(...items);
     stagger(this.o.list);
     this.open();
     this.highlightActive();

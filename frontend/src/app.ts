@@ -1,4 +1,5 @@
 import { api, ApiError, type AlarmReason, type Place, type RoutePreview, type Snapshot, type TravelMode } from './api';
+import { announcement, isVoiceLang, VOICES, type SpokenLang, type VoiceLang } from './core/announce';
 import type { Fix } from './core/fix';
 import {
   formatAgo,
@@ -11,7 +12,10 @@ import {
 } from './core/format';
 import { clamp, haversine, isValidLatLng, type LatLng } from './core/geo';
 import { decodePolyline } from './core/polyline';
+import { makePuzzle } from './core/puzzle';
 import { RoutePath } from './core/route-path';
+import { findSaved, removeSaved, SAVE_LABELS, savedTitle, savePlace, sanitizeSaved, type SavedPlace } from './core/saved';
+import { addTrip, napRank, sanitizeStats, sleptDistance, sleptTime } from './core/stats';
 import { SOUNDS, type SoundId } from './core/sound-synth';
 import { AlarmPlayer } from './services/alarm-player';
 import {
@@ -26,6 +30,7 @@ import {
 } from './services/device';
 import { getCurrentFix, LocationError } from './services/location';
 import { enableScreenOffAlarm, isIos, type ScreenOffAlarm } from './services/push';
+import { Announcer } from './services/voice';
 import { TripClient, type TripState } from './trip-client';
 import { confetti, haptic, installRipples, prefersReducedMotion, revealOnScroll, stagger, tweenNumber, typewriter } from './ui/fx';
 import { bubble, burst, installJelly, LINES, pick, sleepyBear } from './ui/fun';
@@ -41,6 +46,12 @@ interface Settings {
   distanceM: number;
   timeMin: number;
   sound: SoundId;
+  /** The language the alarm speaks the stop in, or 'off'. */
+  voice: VoiceLang;
+  /** Ask a small sum before the alarm can be switched off. */
+  puzzle: boolean;
+  /** Go to night mode by itself when nobody touches the screen during a ride. */
+  autoNight: boolean;
   vibrate: boolean;
 }
 
@@ -68,6 +79,8 @@ interface ActiveTrip {
   milestone?: number;
   gpsJoked?: boolean;
   joke: string;
+  /** Times snooze was pressed on this ride (for the nap stats). */
+  snoozes: number;
 }
 
 interface Preview {
@@ -87,7 +100,18 @@ type Tone = 'ok' | 'warn' | 'info';
 
 const DISTANCES = [500, 1000, 2000, 3000, 5000, 10_000, 15_000, 25_000];
 const TIMES = [0, 5, 10, 15, 20, 30, 45, 60];
-const DEFAULT_SETTINGS: Settings = { mode: 'road', distanceM: 2000, timeMin: 10, sound: 'classic', vibrate: true };
+const DEFAULT_SETTINGS: Settings = {
+  mode: 'road',
+  distanceM: 2000,
+  timeMin: 10,
+  sound: 'classic',
+  vibrate: true,
+  voice: 'en',
+  puzzle: false,
+  autoNight: true,
+};
+/** A live ride nobody has touched for this long goes to night mode by itself. */
+const AUTO_NIGHT_AFTER_MS = 60_000;
 /** Buses run slower than the cars routing engines model (the Java engine uses the same factor). */
 const BUS_FACTOR = 0.85;
 /** A request still unanswered after this long, with a server not heard from yet, means it is waking up. */
@@ -130,10 +154,15 @@ function sanitizeSettings(raw: Partial<Settings> | null | undefined): Settings {
     timeMin: TIMES.includes(s.timeMin) ? s.timeMin : DEFAULT_SETTINGS.timeMin,
     sound: SOUNDS.some((x) => x.id === s.sound) ? s.sound : DEFAULT_SETTINGS.sound,
     vibrate: typeof s.vibrate === 'boolean' ? s.vibrate : true,
+    voice: isVoiceLang(s.voice) ? s.voice : DEFAULT_SETTINGS.voice,
+    puzzle: s.puzzle === true,
+    autoNight: typeof s.autoNight === 'boolean' ? s.autoNight : true,
   };
 }
 
 const placeKey = (p: LatLng) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+/** A stop's name as the alarm should say it: a pin dropped on the map has no name worth speaking. */
+const spokenName = (place: Place) => (place.kind === 'pin' && /^dropped pin$/i.test(place.name) ? '' : place.name);
 /** "about 7 min" / "under a minute" */
 const etaPhrase = (sec: number) => (sec < 60 ? 'under a minute' : `about ${formatDuration(sec)}`);
 const alarmRule = (s: Settings) => `🔔 at ${formatDistance(s.distanceM)}${s.timeMin > 0 ? ` or ${s.timeMin} min` : ''}`;
@@ -200,6 +229,12 @@ export class App {
   private searchFocused = false;
   private searchPanelOpen = false;
   private readonly alarm = new AlarmPlayer();
+  private readonly voice = new Announcer();
+  /** The sum on the alarm screen, while the Kumbhakaran test is being taken. */
+  private puzzleAnswer: number | null = null;
+  private puzzleSolved = false;
+  /** When the screen was last touched: a live ride left alone goes dark by itself. */
+  private lastTouchAt = Date.now();
   private readonly wakeLock = new ScreenWakeLock();
   private readonly app = el('app');
   private readonly sheetBody = el('sheetBody');
@@ -243,6 +278,7 @@ export class App {
     this.renderSettings();
     this.renderDestination();
     this.renderRecents();
+    this.renderSaved();
     this.updatePlanState();
     const introShown = this.showIntroIfFirstVisit();
     if (!introShown) window.setTimeout(() => this.revealSheet(), 180);
@@ -346,7 +382,7 @@ export class App {
   }
 
   private revealSheet(): void {
-    this.sheet.setSnap(this.destination || this.hasRecents() ? 'half' : 'peek');
+    this.sheet.setSnap(this.destination || this.hasRecents() || this.savedPlaces().length > 0 ? 'half' : 'peek');
   }
 
   private onSnap(snap: Snap): void {
@@ -367,6 +403,7 @@ export class App {
       getBias: () => (this.userFix ? { lat: this.userFix.lat, lng: this.userFix.lng, zoom: 12 } : this.map.bias()),
       getUser: () => this.userFix,
       getRecents: () => loadJSON<unknown[]>(KEYS.recents, []).filter(isPlace),
+      getSaved: () => this.savedPlaces().map((s) => ({ ...savedTitle(s), place: s.place })),
       getPlaces: () => this.places,
       // Coordinates, links and plus codes become a pin that's then named from the map.
       onSelect: (place) => (place.kind === 'pin' ? this.dropPin(place, true) : this.setDestination(place, true)),
@@ -435,10 +472,22 @@ export class App {
       this.saveSettings();
     });
     const test = el('testSoundBtn');
+    let testTimer = 0;
+    let testVoiceTimer = 0;
     test.addEventListener('click', () => {
+      // With the voice on, the test rings, then speaks over the quietened alarm, as a real one does.
+      const lang = this.voice.usable(this.settings.voice);
+      const ms = lang ? 6400 : 2600;
       test.classList.add('playing');
-      void this.alarm.preview(this.settings.sound, this.settings.vibrate);
-      window.setTimeout(() => test.classList.remove('playing'), 2600);
+      void this.alarm.preview(this.settings.sound, this.settings.vibrate, ms);
+      window.clearTimeout(testTimer);
+      window.clearTimeout(testVoiceTimer);
+      testTimer = window.setTimeout(() => test.classList.remove('playing'), ms);
+      if (lang) {
+        testVoiceTimer = window.setTimeout(() => {
+          if (this.alarm.isPlaying && !this.trip) void this.voice.say(this.sampleLine(lang), lang, (on) => this.alarm.duck(on));
+        }, 1300);
+      }
       if (this.settings.sound === 'kumbhakaran') {
         burst(test, ['🥁', '📯', '🐘', '💥'], 12, 140);
         replay(this.app, 'ringing');
@@ -450,6 +499,31 @@ export class App {
     el<HTMLInputElement>('vibrateToggle').addEventListener('change', (e) => {
       this.settings.vibrate = (e.target as HTMLInputElement).checked;
       if (this.settings.vibrate) haptic(40);
+      this.saveSettings();
+    });
+
+    const voice = el<HTMLSelectElement>('voiceSelect');
+    voice.replaceChildren(...VOICES.map((v) => new Option(v.label, v.id)));
+    voice.disabled = !this.voice.supported;
+    voice.addEventListener('change', () => {
+      this.settings.voice = isVoiceLang(voice.value) ? voice.value : 'off';
+      this.saveSettings();
+      // Say it straight away, so the choice is heard and not just read.
+      const lang = this.voice.usable(this.settings.voice);
+      if (!lang) return;
+      if (lang !== this.settings.voice) {
+        const wanted = VOICES.find((v) => v.id === this.settings.voice)?.label ?? '';
+        this.toast(`This phone has no ${wanted} voice installed, so the alarm will speak English.`, 'warn', 6000);
+      }
+      void this.voice.say(this.sampleLine(lang), lang);
+    });
+    el<HTMLInputElement>('puzzleToggle').addEventListener('change', (e) => {
+      this.settings.puzzle = (e.target as HTMLInputElement).checked;
+      this.saveSettings();
+      if (this.settings.puzzle) bubble(e.target as HTMLElement, 'No more sleep-tapping “I’m awake” 😏', { ms: 2600 });
+    });
+    el<HTMLInputElement>('autoNightToggle').addEventListener('change', (e) => {
+      this.settings.autoNight = (e.target as HTMLInputElement).checked;
       this.saveSettings();
     });
 
@@ -471,6 +545,10 @@ export class App {
     setRadio(el('timeGroup'), String(this.settings.timeMin));
     el<HTMLSelectElement>('soundSelect').value = this.settings.sound;
     el<HTMLInputElement>('vibrateToggle').checked = this.settings.vibrate;
+    el<HTMLSelectElement>('voiceSelect').value = this.voice.supported ? this.settings.voice : 'off';
+    el<HTMLInputElement>('puzzleToggle').checked = this.settings.puzzle;
+    el<HTMLInputElement>('autoNightToggle').checked = this.settings.autoNight;
+    this.renderVoiceHint();
   }
 
   private saveSettings(): void {
@@ -478,6 +556,23 @@ export class App {
     this.renderDestination();
     this.updatePlanState();
     this.updateAlarmPreview();
+    this.renderVoiceHint();
+  }
+
+  /** What the alarm would say right now, for the hint under the voice setting and the Test button. */
+  private sampleLine(lang: SpokenLang): string {
+    return announcement(lang, 'distance', this.destination ? spokenName(this.destination) : '', this.settings.distanceM, null);
+  }
+
+  private renderVoiceHint(): void {
+    const hint = el('voiceHint');
+    const lang = this.voice.usable(this.settings.voice);
+    const text = !this.voice.supported
+      ? "This browser can't speak — the alarm still rings"
+      : lang
+        ? `“${this.sampleLine(lang)}”`
+        : 'Off — the alarm only rings';
+    if (hint.textContent !== text) hint.textContent = text;
   }
 
   /** The bell on the planned road showing where the alarm will ring (slides when the distance changes). */
@@ -499,6 +594,7 @@ export class App {
     this.updateAlarmPreview();
     this.renderDestination();
     this.renderRecents();
+    this.renderSaved();
     this.updatePlanState();
     if (!this.trip && this.sheet.snap === 'peek') this.sheet.setSnap('half');
     if (fly) {
@@ -539,6 +635,7 @@ export class App {
     this.search.setValue('');
     this.renderDestination();
     this.renderRecents();
+    this.renderSaved();
     this.updatePlanState();
     this.sheet.refresh();
   }
@@ -634,7 +731,8 @@ export class App {
   private renderDestination(): void {
     const box = el('destCard');
     const dest = this.destination;
-    const key = dest ? `${placeKey(dest)}|${dest.name}|${dest.detail}` : 'empty';
+    const savedAs = dest ? (findSaved(this.savedPlaces(), dest)?.label ?? '') : '';
+    const key = dest ? `${placeKey(dest)}|${dest.name}|${dest.detail}|${savedAs}` : 'empty';
     if (key !== this.renderedDestKey) {
       // Same spot, new name (the reverse lookup arrived): update without the swap animation.
       const quiet = !!dest && this.renderedDestKey.startsWith(`${placeKey(dest)}|`);
@@ -681,15 +779,104 @@ export class App {
     detail.textContent = dest.detail && dest.detail !== coords ? `${dest.detail} · ${coords}` : coords;
     const metrics = document.createElement('div');
     metrics.className = 'dest-metrics';
-    info.append(name, detail, metrics);
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.className = 'dest-clear';
     clear.setAttribute('aria-label', 'Remove this stop');
     clear.innerHTML = icon('i-x');
     clear.addEventListener('click', () => this.clearDestination());
-    body.append(kind, info, clear);
+
+    // The star saves this stop as Home, College, Work or a favourite (or forgets it again).
+    const saved = findSaved(this.savedPlaces(), dest);
+    const star = document.createElement('button');
+    star.type = 'button';
+    star.className = saved ? 'dest-clear dest-save is-saved' : 'dest-clear dest-save';
+    star.setAttribute('aria-pressed', String(!!saved));
+    star.setAttribute('aria-label', saved ? `Saved as ${savedTitle(saved).text}. Tap to remove it.` : 'Save this stop');
+    star.innerHTML = icon('i-star');
+    const choices = document.createElement('div');
+    choices.className = 'save-as';
+    choices.hidden = true;
+    const lead = document.createElement('span');
+    lead.className = 'save-as-lead';
+    lead.textContent = 'Save as';
+    choices.append(
+      lead,
+      ...SAVE_LABELS.map((label) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'recent-chip save-chip';
+        b.textContent = `${label.emoji} ${label.name}`;
+        b.addEventListener('click', () => {
+          burst(star, [label.emoji, '✨'], 8, 90);
+          this.setSaved(savePlace(this.savedPlaces(), label.id, dest));
+          this.toast(`Saved as ${label.name} ${label.emoji} — one tap next time.`, 'ok', 3200);
+        });
+        return b;
+      }),
+    );
+    star.addEventListener('click', () => {
+      if (saved) {
+        this.setSaved(removeSaved(this.savedPlaces(), dest));
+        this.toast('Removed from your saved places.', 'ok', 2600);
+        return;
+      }
+      choices.hidden = !choices.hidden;
+      this.sheet.refresh();
+    });
+    const actions = document.createElement('div');
+    actions.className = 'dest-actions';
+    actions.append(clear, star);
+    info.append(name, detail, metrics, choices);
+    body.append(kind, info, actions);
     return body;
+  }
+
+  private savedPlaces(): SavedPlace[] {
+    return sanitizeSaved(loadJSON<unknown>(KEYS.saved, []));
+  }
+
+  private setSaved(list: SavedPlace[]): void {
+    saveJSON(KEYS.saved, list);
+    this.renderDestination();
+    this.renderSaved();
+    this.sheet.refresh();
+  }
+
+  /** Home, College, Work and favourites as one-tap chips (shown while no stop is picked). */
+  private renderSaved(): void {
+    const list = this.savedPlaces();
+    const box = el('savedBox');
+    const show = list.length > 0 && !this.destination;
+    box.hidden = !show;
+    if (!show) return;
+    const chips = el('savedChips');
+    const sig = list.map((s) => `${s.label}|${placeKey(s.place)}|${s.place.name}`).join(';');
+    if (chips.dataset.sig === sig) return;
+    chips.dataset.sig = sig;
+    chips.replaceChildren(
+      ...list.map((entry) => {
+        const title = savedTitle(entry);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'recent-chip saved-chip';
+        b.title = entry.place.detail ? `${entry.place.name}, ${entry.place.detail}` : entry.place.name;
+        const emoji = document.createElement('span');
+        emoji.className = 'saved-emoji';
+        emoji.setAttribute('aria-hidden', 'true');
+        emoji.textContent = title.emoji;
+        const label = document.createElement('span');
+        label.className = 'recent-label';
+        label.textContent = title.text;
+        b.append(emoji, label);
+        b.addEventListener('click', () => {
+          this.search.setValue(entry.place.name);
+          this.setDestination(entry.place, true);
+        });
+        return b;
+      }),
+    );
+    stagger(chips);
   }
 
   /** Road distance and bus time to the stop; re-rendered only when they change. */
@@ -901,6 +1088,7 @@ export class App {
     }
     // These need the user's tap, so they run before anything asynchronous.
     this.alarm.unlock(this.settings.sound);
+    if (this.settings.voice !== 'off') this.voice.unlock();
     void this.wakeLock.enable();
     this.screenOff = null;
     this.renderScreenOffNote();
@@ -947,6 +1135,7 @@ export class App {
       celebrated: false,
       bgNotified: false,
       joke: JOKES[Math.floor(Math.random() * JOKES.length)],
+      snoozes: 0,
     };
     const client = new TripClient({
       destination,
@@ -1068,6 +1257,8 @@ export class App {
     this.trip = null;
     this.starting = null;
     trip.client?.stop();
+    this.voice.stop();
+    this.hidePuzzle();
     this.alarm.stop();
     el('alarmOverlay').hidden = true;
     this.setNight(false);
@@ -1078,6 +1269,7 @@ export class App {
     this.leaveRide();
     this.renderDestination();
     this.renderRecents();
+    this.renderSaved();
     this.updatePlanState();
     // You've probably moved during the trip: measure the road distance again.
     if (!trip.demo) void this.refreshPreview();
@@ -1116,21 +1308,31 @@ export class App {
     el('awakeBtn').addEventListener('click', () => {
       const trip = this.trip;
       if (!trip) return;
-      const reason = trip.ringing;
-      burst(el('awakeBtn'), ['☀️', '✨', '🌅', '💪'], 14, 160);
-      if (reason !== 'arrival') this.toast(pick(LINES.awake), 'ok', 2600);
-      trip.client?.acknowledge();
-      if (reason === 'arrival') {
-        if (!trip.celebrated) this.celebrate(trip);
-        this.endTrip(
-          trip.demo
-            ? 'Demo complete — that is exactly how it wakes you on a real ride. 🎉'
-            : "You've arrived. Trip ended — have a great day! 🎉",
-        );
+      // The Kumbhakaran test: a sum first (never on arrival, when it's time to get off, not to count).
+      if (trip.settings.puzzle && trip.ringing !== 'arrival' && !this.puzzleSolved) {
+        this.askPuzzle();
+        return;
       }
+      this.answerAwake(trip);
+    });
+    el('puzzleOptions').addEventListener('click', (e) => {
+      const option = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-value]');
+      const trip = this.trip;
+      if (!option || !trip || this.puzzleAnswer === null) return;
+      if (Number(option.dataset.value) === this.puzzleAnswer) {
+        this.puzzleSolved = true;
+        this.hidePuzzle();
+        this.answerAwake(trip);
+        return;
+      }
+      haptic([40, 60, 40]);
+      replay(el('puzzle'), 'shake');
+      el('puzzleMiss').textContent = pick(['Nope — still dreaming? 😴', 'Not quite. Eyes open! 👀', 'Kumbhakaran says try again 🐻']);
+      this.askPuzzle();
     });
     el('snoozeBtn').addEventListener('click', () => {
       burst(el('snoozeBtn'), ['💤', '🪶', '🛏️', '😴'], 12, 140);
+      if (this.trip) this.trip.snoozes++;
       this.trip?.client?.snooze();
       this.toast(`${pick(LINES.snooze)} · back in 2 min`, 'ok', 3200);
     });
@@ -1138,6 +1340,14 @@ export class App {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.nightMode) this.setNight(false);
     });
+    // A live ride nobody touches for a minute goes to night mode by itself: someone's asleep.
+    const touched = () => {
+      this.lastTouchAt = Date.now();
+    };
+    for (const type of ['pointerdown', 'keydown', 'touchstart'] as const) {
+      document.addEventListener(type, touched, { capture: true, passive: true });
+    }
+    window.setInterval(() => this.autoNight(), 5000);
     document.addEventListener('visibilitychange', () => {
       const trip = this.trip;
       if (!trip) return;
@@ -1379,9 +1589,30 @@ export class App {
     burst(bell, things, 12, 160);
     this.ringFx = window.setInterval(() => burst(bell, things, 8, 150), 3200);
     const arrival = state.ringing === 'arrival';
+    this.puzzleSolved = false;
+    this.hidePuzzle();
     el('snoozeBtn').hidden = arrival;
-    el('awakeBtn').textContent = arrival ? (trip.demo ? 'Finish demo 🎉' : "I'm awake — end trip") : "I'm awake";
+    el('awakeBtn').textContent = arrival
+      ? trip.demo
+        ? 'Finish demo 🎉'
+        : "I'm awake — end trip"
+      : trip.settings.puzzle
+        ? "I'm awake — test me 🧠"
+        : "I'm awake";
     el('awakeBtn').focus();
+    // The voice says where you are, again every few seconds, with the distance as it is by then.
+    const lang = this.voice.usable(trip.settings.voice);
+    if (lang) {
+      this.voice.repeat(
+        () => {
+          const now = this.trip === trip ? trip.state : null;
+          if (!now || !trip.ringing) return null;
+          return announcement(lang, trip.ringing, spokenName(trip.destination), now.snapshot.remaining, now.snapshot.etaSec);
+        },
+        lang,
+        (on) => this.alarm.duck(on),
+      );
+    }
     if (!trip.demo) {
       const s = state.snapshot;
       void notify(
@@ -1395,10 +1626,89 @@ export class App {
   private stopRinging(trip: ActiveTrip): void {
     window.clearInterval(this.ringFx);
     this.ringFx = 0;
+    this.voice.stop();
     this.alarm.stop();
+    this.hidePuzzle();
     el('alarmOverlay').hidden = true;
     this.app.classList.remove('ringing');
     if (!trip.demo) void clearNotifications('hx-alarm');
+  }
+
+  /** "I'm awake": stops this alarm, and on arrival ends the trip. */
+  private answerAwake(trip: ActiveTrip): void {
+    const reason = trip.ringing;
+    const from = el('awakeBtn').hidden ? (el('alarmOverlay').querySelector('.alarm-bell') ?? el('awakeBtn')) : el('awakeBtn');
+    burst(from, ['☀️', '✨', '🌅', '💪'], 14, 160);
+    if (reason !== 'arrival') this.toast(this.puzzleSolved ? 'Correct! You really are awake 🧠☀️' : pick(LINES.awake), 'ok', 2600);
+    trip.client?.acknowledge();
+    if (reason === 'arrival') {
+      if (!trip.celebrated) this.celebrate(trip);
+      this.endTrip(trip.demo ? 'Demo complete — that is exactly how it wakes you on a real ride. 🎉' : this.recordNap(trip));
+    }
+  }
+
+  /** A real ride reached its stop: one more for the nap stats. Returns the goodbye message. */
+  private recordNap(trip: ActiveTrip): string {
+    const metres = trip.state?.snapshot.initialRemaining ?? 0;
+    const stats = addTrip(
+      sanitizeStats(loadJSON<unknown>(KEYS.stats, null)),
+      metres,
+      (Date.now() - trip.startedAt) / 1000,
+      trip.snoozes,
+    );
+    saveJSON(KEYS.stats, stats);
+    const slept = metres > 0 ? ` · ${sleptDistance(metres)} slept through` : '';
+    return `You've arrived — nap #${stats.trips} done${slept}. Have a great day! 🎉`;
+  }
+
+  /** The "Your naps" card on the About page. */
+  private renderStats(): void {
+    const stats = sanitizeStats(loadJSON<unknown>(KEYS.stats, null));
+    const rank = napRank(stats.trips);
+    el('napTrips').textContent = String(stats.trips);
+    el('napDistance').textContent = sleptDistance(stats.metres);
+    el('napTime').textContent = sleptTime(stats.seconds);
+    el('napRank').textContent =
+      stats.trips === 0
+        ? `${rank.emoji} ${rank.title} — your first nap is waiting.`
+        : `${rank.emoji} ${rank.title} · stops missed: 0 🏆${rank.next ? ` · ${rank.next} more ${rank.next === 1 ? 'nap' : 'naps'} to level up` : ''}`;
+  }
+
+  /** Puts a fresh sum on the alarm screen in place of the "I'm awake" button. */
+  private askPuzzle(): void {
+    const puzzle = makePuzzle();
+    this.puzzleAnswer = puzzle.answer;
+    el('puzzleQ').textContent = puzzle.question;
+    el('puzzleOptions').replaceChildren(
+      ...puzzle.options.map((value) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn puzzle-option';
+        b.dataset.value = String(value);
+        b.textContent = String(value);
+        return b;
+      }),
+    );
+    el('puzzle').hidden = false;
+    el('awakeBtn').hidden = true;
+    el('puzzleOptions').querySelector<HTMLButtonElement>('button')?.focus();
+  }
+
+  private hidePuzzle(): void {
+    this.puzzleAnswer = null;
+    el('puzzle').hidden = true;
+    el('puzzleMiss').textContent = '';
+    el('awakeBtn').hidden = false;
+  }
+
+  /** Nobody touching the screen during a live ride means somebody is asleep: go dark by itself. */
+  private autoNight(): void {
+    const trip = this.trip;
+    if (!trip || trip.demo || !trip.settings.autoNight || this.nightMode || trip.ringing) return;
+    if (document.visibilityState !== 'visible' || trip.state?.snapshot.phase !== 'tracking') return;
+    if (!el('alarmOverlay').hidden || el<HTMLDialogElement>('endDialog').open || !el('about').hidden) return;
+    if (Date.now() - this.lastTouchAt < AUTO_NIGHT_AFTER_MS) return;
+    this.setNight(true, true);
   }
 
   private fillAlarmText(trip: ActiveTrip, state: TripState): void {
@@ -1436,9 +1746,15 @@ export class App {
     bubble(from, pick(LINES.arrival), { ms: 3000 });
   }
 
-  private setNight(on: boolean): void {
+  /** @param auto the screen dimmed by itself (nobody touched it), so the hint says how to get it back */
+  private setNight(on: boolean, auto = false): void {
     this.nightMode = on;
     el('nightOverlay').hidden = !on;
+    if (on) {
+      el('nightHint').textContent = auto
+        ? 'Dimmed to save battery · tap to wake the screen · the alarm stays on'
+        : 'Tap to exit · the alarm stays on';
+    }
     // What's under the black screen stops being drawn and animated (see .is-night in main.css).
     this.app.classList.toggle('is-night', on);
     const trip = this.trip;
@@ -1480,6 +1796,7 @@ export class App {
         if (this.trip) return;
         const settings = sanitizeSettings(saved.settings);
         this.alarm.unlock(settings.sound);
+        if (settings.voice !== 'off') this.voice.unlock();
         void this.wakeLock.enable();
         this.setDestination(saved.destination, false);
         void this.beginTrip(false, { ...saved, settings });
@@ -1547,6 +1864,7 @@ export class App {
         revealed = true;
         revealOnScroll(el('aboutBody'));
       }
+      this.renderStats();
       history.pushState({ hxAbout: true }, '');
     };
     const close = (fromHistory: boolean) => {

@@ -123,6 +123,10 @@ export const KEYS = {
   trip: 'hx.trip.v2',
   intro: 'hx.intro.v1',
   mapStyle: 'hx.map-style.v1',
+  saved: 'hx.saved.v1',
+  stats: 'hx.stats.v1',
+  /** The newest "What's new" note this phone has shown. */
+  seen: 'hx.seen.v1',
 } as const;
 
 export function loadJSON<T>(key: string, fallback: T): T {
