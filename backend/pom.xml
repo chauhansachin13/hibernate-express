@@ -6,7 +6,7 @@
 
   <groupId>com.hibernateexpress</groupId>
   <artifactId>hibernate-express-backend</artifactId>
-  <version>2.0.0</version>
+  <version>2.1.0</version>
   <packaging>jar</packaging>
   <name>Hibernate Express backend</name>
   <description>Trip engine and REST API for Hibernate Express: GPS map matching on real road routes, pace-based ETA and the stop alarm.</description>
@@ -15,10 +15,17 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <junit.version>5.12.2</junit.version>
+    <postgresql.version>42.7.15</postgresql.version>
   </properties>
 
-  <!-- No runtime dependencies: the server, HTTP client and JSON are plain JDK. -->
+  <!-- One runtime dependency, the PostgreSQL driver (for keeping trips across restarts); the
+       server, HTTP client, JSON and encryption are plain JDK. -->
   <dependencies>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <version>${postgresql.version}</version>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
@@ -61,6 +68,57 @@
             </manifest>
           </archive>
         </configuration>
+      </plugin>
+      <!-- One runnable jar with the driver inside, so hosts only need "java -jar". -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.2</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>com.hibernateexpress.Main</mainClass>
+                  <!-- The driver has Java-version-specific classes; keep them working. -->
+                  <manifestEntries>
+                    <Multi-Release>true</Multi-Release>
+                  </manifestEntries>
+                </transformer>
+              </transformers>
+              <artifactSet>
+                <excludes>
+                  <!-- Compile-time annotations only. -->
+                  <exclude>org.checkerframework:checker-qual</exclude>
+                </excludes>
+              </artifactSet>
+              <filters>
+                <filter>
+                  <artifact>org.postgresql:postgresql</artifact>
+                  <excludes>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>module-info.class</exclude>
+                    <exclude>META-INF/versions/*/module-info.class</exclude>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>

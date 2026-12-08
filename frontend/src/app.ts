@@ -52,6 +52,8 @@ interface Settings {
   puzzle: boolean;
   /** Go to night mode by itself when nobody touches the screen during a ride. */
   autoNight: boolean;
+  /** Share how early or late each alarm rang (anonymous). Off unless the rider turns it on. */
+  shareResults: boolean;
   vibrate: boolean;
 }
 
@@ -118,6 +120,7 @@ const DEFAULT_SETTINGS: Settings = {
   voice: 'en',
   puzzle: false,
   autoNight: true,
+  shareResults: false,
 };
 /** A live ride nobody has touched for this long goes to night mode by itself. */
 const AUTO_NIGHT_AFTER_MS = 60_000;
@@ -168,6 +171,7 @@ function sanitizeSettings(raw: Partial<Settings> | null | undefined): Settings {
     voice: isVoiceLang(s.voice) ? s.voice : DEFAULT_SETTINGS.voice,
     puzzle: s.puzzle === true,
     autoNight: typeof s.autoNight === 'boolean' ? s.autoNight : true,
+    shareResults: s.shareResults === true,
   };
 }
 
@@ -583,6 +587,10 @@ export class App {
       this.settings.autoNight = (e.target as HTMLInputElement).checked;
       this.saveSettings();
     });
+    el<HTMLInputElement>('resultsToggle').addEventListener('change', (e) => {
+      this.settings.shareResults = (e.target as HTMLInputElement).checked;
+      this.saveSettings();
+    });
 
     el('startBtn').addEventListener('click', () => this.startTrip(false));
     el('demoBtn').addEventListener('click', () => this.startTrip(true));
@@ -605,6 +613,7 @@ export class App {
     el<HTMLSelectElement>('voiceSelect').value = this.voice.supported ? this.settings.voice : 'off';
     el<HTMLInputElement>('puzzleToggle').checked = this.settings.puzzle;
     el<HTMLInputElement>('autoNightToggle').checked = this.settings.autoNight;
+    el<HTMLInputElement>('resultsToggle').checked = this.settings.shareResults;
     this.renderVoiceHint();
   }
 
@@ -1204,6 +1213,7 @@ export class App {
       settings: { mode: settings.mode, distanceM: settings.distanceM, timeMin: settings.timeMin },
       demo,
       origin: this.userFix ? { lat: this.userFix.lat, lng: this.userFix.lng } : null,
+      shareResults: settings.shareResults,
       resumeId: saved?.tripId ?? null,
       onState: (state) => this.onState(trip, state),
       onFatal: (message) => {

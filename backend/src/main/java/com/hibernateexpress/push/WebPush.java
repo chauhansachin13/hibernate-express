@@ -12,6 +12,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
@@ -57,6 +58,11 @@ public final class WebPush {
   /** Keys from base64url text: the public key as an uncompressed point, the private key raw. */
   public static WebPush fromKeys(String publicKey, String privateKey, String subject) {
     return new WebPush(keyPair(b64d(publicKey), b64d(privateKey)), subject);
+  }
+
+  /** The private half of the VAPID key (base64url, raw 32 bytes), for setting up a new host. */
+  public String privateKey() {
+    return b64(fixed32(((ECPrivateKey) vapid.getPrivate()).getS()));
   }
 
   /** The application server key phones subscribe with (base64url, uncompressed P-256 point). */

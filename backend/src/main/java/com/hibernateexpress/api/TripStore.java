@@ -1,8 +1,12 @@
 package com.hibernateexpress.api;
 
 import com.hibernateexpress.trip.TripPhase;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
@@ -14,6 +18,9 @@ import java.util.function.LongSupplier;
  * <p>A rider can also hand out a <em>share token</em>: a second unguessable key that only lets
  * its holder watch the trip. It can't be turned back into the trip id, so someone following
  * along can never answer the alarm, end the trip or send positions.
+ *
+ * <p>"How it ended" notes are kept under a hash of the share token ({@link #key}), the same key
+ * the database uses, so notes saved before a restart still answer the old link.
  */
 public final class TripStore {
 
@@ -35,6 +42,19 @@ public final class TripStore {
     this.wall = wall;
     this.maxSessions = maxSessions;
     this.idleTtlMs = idleTtlMs;
+  }
+
+  /** SHA-256 of a trip id or share token, in hex: what the database stores instead of the token. */
+  static String key(String token) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 is not available", e);
+    }
+  }
+
+  long idleTtlMs() {
+    return idleTtlMs;
   }
 
   private String token() {
@@ -126,8 +146,27 @@ public final class TripStore {
 
   /** How the trip behind a share token ended, if it ended in the last half hour. */
   public Ended ended(String token) {
-    Ended note = token == null ? null : ended.get(token);
+    Ended note = token == null ? null : ended.get(key(token));
     return note != null && wall.getAsLong() - note.at() <= ENDED_TTL_MS ? note : null;
+  }
+
+  // ------------------------------------------------------- after a server restart
+
+  /** Puts back a trip saved before a restart, under its old id and share link. */
+  void restore(String id, TripSession session) {
+    sessions.put(id, session);
+    String token = session.shareToken();
+    if (token != null) shares.put(token, id);
+  }
+
+  /** Puts back a "how it ended" note saved before a restart, under its {@link #key}. */
+  void restoreEnded(String key, Ended note) {
+    ended.put(key, note);
+  }
+
+  /** Every "how it ended" note by its {@link #key}, for saving. */
+  void forEachEnded(BiConsumer<String, Ended> action) {
+    ended.forEach(action);
   }
 
   /** A trip is over: free its engine, and leave a note for anyone who was watching it. */
@@ -147,7 +186,7 @@ public final class TripStore {
         // The note still says the trip ended; only "arrived" stays unknown.
       }
       if (ended.size() >= MAX_ENDED) ended.clear();
-      ended.put(token, new Ended(session.destination().name(), arrived, now));
+      ended.put(key(token), new Ended(session.destination().name(), arrived, now));
     }
     session.engine().dispose();
   }

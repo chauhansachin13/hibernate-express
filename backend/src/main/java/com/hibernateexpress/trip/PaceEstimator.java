@@ -57,6 +57,35 @@ public final class PaceEstimator {
     while (samples.size() > 2 && samples.get(1).t <= cutoff) samples.remove(0);
   }
 
+  /** The routing engine's expected speed this estimator starts from (m/s). */
+  public double prior() {
+    return prior;
+  }
+
+  /**
+   * The history to keep across a server restart, as [time, metres left] pairs: at most one every
+   * {@code spacingMs} (the newest always), which keeps both windows' speeds nearly unchanged.
+   */
+  public List<double[]> history(long spacingMs) {
+    List<double[]> out = new ArrayList<>();
+    long kept = 0;
+    for (int i = 0; i < samples.size(); i++) {
+      Sample s = samples.get(i);
+      if (out.isEmpty() || i == samples.size() - 1 || s.t - kept >= spacingMs) {
+        out.add(new double[] {s.t, s.remaining});
+        kept = s.t;
+      }
+    }
+    return out;
+  }
+
+  /** An estimator carrying on from a saved {@link #history}. */
+  public static PaceEstimator restore(double prior, List<double[]> history) {
+    PaceEstimator pace = new PaceEstimator(prior);
+    for (double[] s : history) pace.add((long) s[0], s[1]);
+    return pace;
+  }
+
   /** Keeps history continuous when a re-route changes the remaining distance. */
   public void rebase(double delta) {
     for (Sample s : samples) s.remaining += delta;

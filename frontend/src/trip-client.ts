@@ -21,6 +21,8 @@ export interface TripClientOptions {
   settings: TripSettings;
   demo: boolean;
   origin: LatLng | null;
+  /** The rider agreed to share anonymous alarm results (sent with every trip it creates). */
+  shareResults?: boolean;
   /** Continue an existing server trip (after a page reload). */
   resumeId?: string | null;
   onState: (state: TripState) => void;
@@ -131,6 +133,7 @@ export class TripClient {
           settings: this.opts.settings,
           demo: this.opts.demo,
           origin: this.opts.origin,
+          shareResults: this.opts.shareResults === true,
         });
         if (this.stopped) {
           // Ended while the server was still setting it up.
@@ -298,6 +301,7 @@ export class TripClient {
           settings: this.opts.settings,
           demo: false,
           origin: fix ? { lat: fix.lat, lng: fix.lng } : this.opts.origin,
+          shareResults: this.opts.shareResults === true,
         });
         if (this.stopped) {
           void api.endTrip(created.tripId).catch(() => undefined);
@@ -363,6 +367,7 @@ export class TripClient {
         settings: this.opts.settings,
         demo: false,
         origin: fix ? { lat: fix.lat, lng: fix.lng } : this.opts.origin,
+        shareResults: this.opts.shareResults === true,
       });
       if (this.last?.approachFired) this.localApproach = true;
       if (this.last?.phase === 'arrived') this.localArrival = true;

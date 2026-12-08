@@ -4,8 +4,8 @@
 
 [build.environment]
   NODE_VERSION = "24"
-  # The Java API runs on Render (render.yaml at the repo root).
-  VITE_API_BASE = "https://hibernate-express-api.onrender.com"
+  # The Java API runs on Azure App Service (see "Deploying" in the README).
+  VITE_API_BASE = "https://hibernate-express-api.azurewebsites.net"
 
 # Security + privacy headers for every response.
 [[headers]]
@@ -16,7 +16,7 @@
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "geolocation=(self), screen-wake-lock=(self), camera=(), microphone=(), payment=(), usb=()"
     # Google Maps Platform domains are allowed for the Google map and place search (when a key is set).
-    Content-Security-Policy = "default-src 'self'; script-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com https://*.ggpht.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://hibernate-express-api.onrender.com https://photon.komoot.io https://tile.openstreetmap.org https://*.googleapis.com https://*.gstatic.com https://*.google.com data: blob:; frame-src https://*.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com https://*.ggpht.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://hibernate-express-api.azurewebsites.net https://photon.komoot.io https://tile.openstreetmap.org https://*.googleapis.com https://*.gstatic.com https://*.google.com data: blob:; frame-src https://*.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
 
 # The service worker and HTML must always be revalidated so updates roll out.
 [[headers]]

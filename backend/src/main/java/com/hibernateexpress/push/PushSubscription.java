@@ -1,5 +1,6 @@
 package com.hibernateexpress.push;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -32,5 +33,17 @@ public record PushSubscription(String endpoint, byte[] p256dh, byte[] auth, Stri
         ? s
         : null;
     return new PushSubscription(e, p256dh, auth, api);
+  }
+
+  /** The shape {@link #parse} reads back (keys in base64url, as browsers give them). */
+  public Map<String, Object> toJson() {
+    Map<String, Object> keys = new LinkedHashMap<>();
+    keys.put("p256dh", WebPush.b64(p256dh));
+    keys.put("auth", WebPush.b64(auth));
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("endpoint", endpoint);
+    m.put("keys", keys);
+    if (apiBase != null) m.put("apiBase", apiBase);
+    return m;
   }
 }

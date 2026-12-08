@@ -10,8 +10,8 @@ when you want to be woken up, and doze off. A **Java server** follows your bus a
 route** and the phone rings a loud alarm (plus vibration and a notification) before you get there —
 even through dead zones, and even when there's no signal at the bus stand. No sign-up, no app store.
 
-**Try it on your phone: https://hibernate-express.netlify.app** (the Java server runs on Render's free
-plan and naps when nobody uses it, so the first search after a quiet spell can take up to a minute).
+**Try it on your phone: https://hibernate-express.netlify.app** (the Java server runs on Azure, is
+always on, and keeps running trips in PostgreSQL, so a server restart doesn't lose your ride).
 
 ## Features
 
@@ -112,6 +112,19 @@ Arrival alarms rang 148–178 m before the stop (156–164 m on Render). Over 66
 distance was never more than 3 m from the rider's own figure, the watcher saw every alarm, and every
 link answered "ended" after its trip.
 
+Version 2.1, on 8 Dec 2026, against the server on Azure (Hyderabad), restarted with
+`az webapp restart` 40 s into the rides. All four trips came back from the database:
+
+| Live trip, server restarted 40 s in | Alarm | Rang at |
+|---|---:|---:|
+| Highway 60 km/h, a fix every second, ±10 m GPS | 2 km | 1,992 m |
+| 60 km/h, GPS lost for 70 s just before the point | 2 km | 1,999 m |
+| 40 km/h, a fix every 5 s, ±20 m GPS | 500 m | 487 m |
+| 50 km/h | 5 min | 4:59 |
+
+Arrival alarms rang 153–164 m before the stop. Over 321 checks the watcher's distance was never more
+than 3 m from the rider's own figure, and every link answered "ended" after its trip.
+
 Run it yourself against any server (it takes about ten minutes, in real time):
 
 ```bash
@@ -135,6 +148,24 @@ fake clock, GPS and network:
 These are simulations and tests; real phones add effects (urban canyons, battery saving) that a model
 can't fully capture.
 
+**4. Real rides, if the rider agrees.** Settings has a switch, **Share anonymous alarm results**, off
+by default. When it is on, the server notes how many metres (or seconds) early or late each alarm
+rang on that ride, and nothing else (see [Privacy](#privacy)). The totals are public:
+
+```bash
+curl https://hibernate-express-api.azurewebsites.net/api/accuracy
+```
+
+- **How "early or late" is measured:** the true road distance left at the moment of the ring is read
+  between the GPS fixes just before and just after it. If those fixes are more than 30 s apart, the
+  result is thrown away rather than guessed.
+- **Time alarms:** they are judged when the bus reaches the stop's arrival circle, from how long the
+  ride really took from the ring to there (the last few hundred metres are timed at the bus's speed
+  over the minute before).
+- **Status:** this went live in version 2.1 (December 2026), so there are no real-ride figures yet.
+  The tests check the measurement itself against simulated rides where the truth is known: within
+  25 m for distance alarms and 10 s for time alarms.
+
 ## How it works
 
 ```mermaid
@@ -146,7 +177,7 @@ flowchart LR
     SN --> UI
     SB[Search box]
   end
-  subgraph Server["Java server (Render)"]
+  subgraph Server["Java server (Azure App Service)"]
     API[REST API] --> E[Trip engine]
     E --> FF[Fix filter] --> MM[Map matching] --> PE[Pace estimator] --> AP{Alarm policy<br/>distance OR time}
     FF --> SC[Safety circle<br/>straight line to the stop] --> AP
@@ -157,6 +188,7 @@ flowchart LR
   SB -->|Photon results to rank| API
   E --> OSRM[(OSRM routing)]
   S --> NOM[(Nominatim)]
+  E -->|sealed trips every 3 s| DB[(PostgreSQL)]
 ```
 
 - **Map matching** (`trip/RouteTracker.java`): each fix is projected onto the route inside a window
@@ -203,6 +235,23 @@ flowchart LR
     heard from, or someone watching would hold back the screen-off alarm.
   - **It ends with the trip:** taking the link back makes it a 404 at once; a trip that ends leaves a
     note for half an hour, so a watcher reads "they arrived" rather than an error.
+- **Surviving a restart** (`api/TripPersistence.java`, `store/`): every 3 s, on its own thread, the
+  server saves the trips that changed to PostgreSQL. On start it loads them back before it answers
+  anyone, so the phone, the share link and the screen-off alarm carry on as if nothing happened.
+  - **What is saved:** the stop and alarm settings, which alarms already rang, the pace history as
+    "time, metres left" pairs (one per 10 s, no positions), the latest GPS fix only, the push
+    subscription and the share link. Not the route and not the GPS trail.
+  - **How it comes back:** the engine asks for a fresh route from the last fix, as it does after a
+    wrong turn, and the phone downloads it. A train trip goes back on its straight line.
+  - **Sealed:** each trip is stored as one AES-256-GCM blob under a SHA-256 hash of its id. The key is
+    only in the server's settings, and a blob copied to another row won't open.
+  - **Tested** (`RestartTest`, `api/PersistenceTests`): a server stopped mid-ride rings within 15 m of
+    the same place as one that never stopped, never rings twice, and still sends a locked phone's
+    alarm on time. If the database is unreachable, trips keep running in memory and saving is retried.
+  - **Tested live on Azure:** four rides with the server restarted 40 s in all came back from the
+    database and rang on time (see [Accuracy](#accuracy)). Azure starts the new server before it
+    stops the old one, so the rides saw no outage. For the ~20 s both run, an alarm that falls due
+    can reach a locked phone twice, but it is never lost.
 - **The talking alarm** (`frontend/src/core/announce.ts`, `services/voice.ts`): the sentence is built
   for the language (Telugu needs "2 కిలోమీటర్ల దూరంలో", not a translated word order) and spoken by the
   browser's speech synthesis. If the phone has no voice for the language, it speaks English rather
@@ -214,16 +263,17 @@ flowchart LR
 ## Project layout
 
 ```text
-backend/                     Java 21+, Maven, no runtime dependencies (JDK HttpServer + HttpClient)
+backend/                     Java 21+, Maven; JDK HttpServer + HttpClient, plus the PostgreSQL driver
   src/main/java/com/hibernateexpress/
-    api/                     REST API, trip sessions, rate limiting, static files
-    trip/                    trip engine, map matching, pace, alarm policy, fix filter
+    api/                     REST API, trip sessions, rate limiting, static files, saving trips
+    store/                   PostgreSQL storage and AES-GCM sealing
+    trip/                    trip engine, map matching, pace, alarm policy, fix filter, alarm results
     route/                   route geometry and polyline codec
     external/                OSRM routing; place search (Photon, Nominatim, near-me, map links)
     parse/                   coordinates and map links, plus codes
     sim/                     ride simulator and the accuracy simulation
     geo/, json/              geo maths, a tiny JSON reader/writer
-  src/test/java/             JUnit 5 tests (147)
+  src/test/java/             JUnit 5 tests (181; 11 of them need a PostgreSQL)
 frontend/                    phone web app: TypeScript, Vite, Leaflet — no framework
   src/api.ts                 client for the Java API
   src/trip-client.ts         runs a trip against the server, with the offline safety net
@@ -231,7 +281,7 @@ frontend/                    phone web app: TypeScript, Vite, Leaflet — no fra
   src/core/, src/services/   geometry, formatting, sounds; GPS, alarm player, wake lock
   public/sw.js               offline app shell, map tile cache, notification actions
   src/watch.ts               the page behind a shared ride link (/?watch=token)
-  tests/                     Vitest (59)
+  tests/                     Vitest (64)
 docs/ACCURACY.md             the accuracy report
 ```
 
@@ -241,9 +291,26 @@ You need a JDK 21+ with Maven, and Node 20.19+.
 
 ```bash
 cd backend
-mvn package                                        # build + 147 tests → target/hibernate-express.jar
+mvn package                                        # build + tests → target/hibernate-express.jar
 java -jar target/hibernate-express.jar serve       # API on http://localhost:8080
 ```
+
+Without a database, trips live in memory. To keep them across restarts, point the server at a
+PostgreSQL database (it creates its own tables) and give it a data key. `keys` prints a new data key
+and a pair of push keys:
+
+```bash
+java -jar target/hibernate-express.jar keys
+```
+
+```bash
+HX_DATABASE_URL=jdbc:postgresql://localhost:5432/hibernate HX_DATABASE_USER=hx HX_DATABASE_PASSWORD=... HX_DATA_KEY=... java -jar target/hibernate-express.jar serve
+```
+
+The 11 storage tests run only when `HX_TEST_DATABASE_URL` points at an empty scratch database (they
+drop and re-create their tables), for example
+`HX_TEST_DATABASE_URL='jdbc:postgresql://localhost:5432/hx_test?user=postgres' mvn verify`. CI runs
+them against a PostgreSQL 16 container.
 
 In a second terminal:
 
@@ -269,51 +336,142 @@ Other commands: `mvn test` (backend tests), `npm test` and `npm run typecheck` (
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/api/health` | Status |
+| `GET` | `/api/health` | Status: version, running trips, and whether trips are saved (`database`) |
 | `GET` | `/api/search?q=&lat=&lng=&zoom=&explicit=1` | Places, near-me results, coordinates, plus codes, map links |
 | `POST` | `/api/search` | The same, ranking Photon results the phone sends (`photon: [{q, result}]`) |
 | `GET` | `/api/reverse?lat=&lng=` | Names a point (`&area=1`: the town or village around it) |
 | `GET` | `/api/route?from=lat,lng&to=lat,lng` | Road route (encoded polyline) |
 | `POST` | `/api/coordinates` | Reads coordinates or a map link from text |
-| `POST` | `/api/trips` | Starts a trip (live or demo) |
+| `POST` | `/api/trips` | Starts a trip (live or demo); `shareResults: true` if the rider agreed to anonymous alarm results |
 | `GET` | `/api/trips/{id}` | Trip snapshot: distance, ETA, progress, alarm state |
 | `POST` | `/api/trips/{id}/fixes` | Sends a batch of GPS fixes |
 | `POST` | `/api/trips/{id}/ack` · `/snooze` | “I'm awake” and snooze |
 | `DELETE` | `/api/trips/{id}` | Ends a trip |
 | `POST` · `DELETE` | `/api/trips/{id}/share` | Makes a watch-only link for the trip (`{token}`) · takes it back |
 | `GET` | `/api/watch/{token}` | What the holder of a shared link sees: position, distance, ETA, alarm state |
+| `GET` | `/api/accuracy` | Real-ride alarm results riders agreed to share, per alarm type: count, 10th/50th/90th percentile error, worst late ring |
 
-Trips live in memory (up to 5,000, removed after 3 hours idle); if the server restarts, phones start a
-new trip automatically and keep the alarms they already rang. Requests are limited to 60 per 10 s per
-address.
+Trips run in memory (up to 5,000, removed after 3 hours idle). With a database they are also saved
+every 3 s and come back after a restart; without one, phones start a new trip automatically and keep
+the alarms they already rang. Requests are limited to 60 per 10 s per address. Behind the host's proxy,
+that is the address the proxy adds last to `X-Forwarded-For` (without the port Azure puts on it), so a
+made-up header or a new connection doesn't reset the count.
 
 ## Deploying
 
-The live app runs on two free hosts:
+The live app runs on Azure (server and database) and Netlify (phone app):
 
-- **Java server on Render**: https://hibernate-express-api.onrender.com, Singapore region.
-  - `render.yaml` is a Render Blueprint that builds `backend/Dockerfile`.
-  - The Docker build runs every test, including the accuracy simulation, so a build that fails them
-    never goes live.
-  - The repo is linked as a public repository, so Render doesn't redeploy on push. After backend
-    changes, open the service and choose **Manual Deploy → Deploy latest commit**.
-  - Free instances sleep after 15 minutes without traffic and take up to a minute to wake. The app
-    pings the server as it opens, and search retries by itself. A trip started while it wakes runs
-    on the phone until the server answers.
+- **Java server on Azure App Service**: https://hibernate-express-api.azurewebsites.net
+  - Linux, Java 21, Basic B1 plan with **Always On**, so it never sleeps. Region: India South Central
+    (Hyderabad).
+  - Health check on `/api/health`; HTTPS only, TLS 1.2 or newer, FTP off.
+- **Database: Azure Database for PostgreSQL** (flexible server), in the same region.
+  - PostgreSQL 16 on Burstable B1ms with 32 GB; backups kept 7 days.
+  - The server connects over TLS and checks the certificate (`sslmode=verify-full`).
+  - The firewall lets in only the web app's outbound addresses.
 - **Phone app on Netlify**: https://hibernate-express.netlify.app.
-  - `frontend/netlify.toml` holds the build settings, `VITE_API_BASE` (the Render address) and the
-    security headers.
-  - To deploy, build it, then upload it:
+  - `frontend/netlify.toml` holds the build settings and the security headers; the content security
+    policy names the API's address.
 
-    ```bash
-    cd frontend && VITE_API_BASE=https://hibernate-express-api.onrender.com npm run build
-    ```
+List prices in that region: about US$13 a month for B1, and about US$18 a month for B1ms compute
+plus storage (Azure's 12-month free services cover 750 hours of B1ms a month).
 
-    ```bash
-    npx netlify-cli deploy --prod --no-build --dir dist
-    ```
+**Setting up Azure** (Azure CLI, signed in with `az login`). Keep the secrets out of the shell
+history: put `HX_DATABASE_USER`, `HX_DATABASE_PASSWORD` and the output of the `keys` command in a
+private file and load it with `set -a; . file; set +a` first.
 
-On any other host with Java 21+, run `java -jar hibernate-express.jar serve`. It reads three
+1. The database:
+
+   ```bash
+   az group create --name hibernate-express-rg --location indiasouthcentral
+   ```
+
+   ```bash
+   az postgres flexible-server create --resource-group hibernate-express-rg --name hibernate-express-db --location indiasouthcentral --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 16 --admin-user "$HX_DATABASE_USER" --admin-password "$HX_DATABASE_PASSWORD" --public-access None --zonal-resiliency Disabled --backup-retention 7 --geo-redundant-backup Disabled --storage-auto-grow Disabled
+   ```
+
+   ```bash
+   az postgres flexible-server update --resource-group hibernate-express-rg --name hibernate-express-db --public-access Enabled
+   ```
+
+   ```bash
+   az postgres flexible-server db create --resource-group hibernate-express-rg --server-name hibernate-express-db --name hibernate
+   ```
+
+2. The web app:
+
+   ```bash
+   az appservice plan create --resource-group hibernate-express-rg --name hibernate-express-plan --is-linux --sku B1 --location indiasouthcentral
+   ```
+
+   ```bash
+   az webapp create --resource-group hibernate-express-rg --plan hibernate-express-plan --name hibernate-express-api --runtime "JAVA:21-java21" --https-only true
+   ```
+
+   ```bash
+   az webapp config set --resource-group hibernate-express-rg --name hibernate-express-api --always-on true --startup-file "java -XX:MaxRAMPercentage=70 -jar /home/site/wwwroot/app.jar serve" --min-tls-version 1.2 --ftps-state Disabled
+   ```
+
+   ```bash
+   az webapp config set --resource-group hibernate-express-rg --name hibernate-express-api --generic-configurations '{"healthCheckPath": "/api/health"}'
+   ```
+
+3. The settings from the table below, from a private JSON file (a list of `{"name": ..., "value": ...}`
+   entries) kept outside the repo:
+
+   ```bash
+   az webapp config appsettings set --resource-group hibernate-express-rg --name hibernate-express-api --settings @appsettings.json --output none
+   ```
+
+   `HX_DATABASE_URL` is
+   `jdbc:postgresql://hibernate-express-db.postgres.database.azure.com:5432/hibernate?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`.
+
+4. One firewall rule per address the web app may connect from. List them:
+
+   ```bash
+   az webapp show --resource-group hibernate-express-rg --name hibernate-express-api --query possibleOutboundIpAddresses --output tsv
+   ```
+
+   Then, for each address (rules `app-out-1`, `app-out-2`, ...):
+
+   ```bash
+   az postgres flexible-server firewall-rule create --resource-group hibernate-express-rg --server-name hibernate-express-db --name app-out-1 --start-ip-address 203.0.113.10 --end-ip-address 203.0.113.10
+   ```
+
+5. Build and upload the jar (App Service names it `app.jar`). Run it again after every backend change:
+
+   ```bash
+   mvn -q -f backend/pom.xml package
+   ```
+
+   ```bash
+   az webapp deploy --resource-group hibernate-express-rg --name hibernate-express-api --src-path backend/target/hibernate-express.jar --type jar --track-status false
+   ```
+
+   With the startup command set before the first upload, the app can't start until the jar arrives
+   ("Unable to access jarfile"), and Azure's start-up tracker can go on reporting that failure after
+   the site has started. So the command doesn't wait on the tracker; check the server itself:
+
+   ```bash
+   curl https://hibernate-express-api.azurewebsites.net/api/health
+   ```
+
+6. Build the phone app against the new server and upload it to Netlify:
+
+   ```bash
+   cd frontend && VITE_API_BASE=https://hibernate-express-api.azurewebsites.net npm run build
+   ```
+
+   ```bash
+   npx netlify-cli deploy --prod --no-build --dir dist
+   ```
+
+The server can also run on Render's free plan: `render.yaml` is a Blueprint that builds
+`backend/Dockerfile`, and the Docker build runs every test. Free Render instances sleep after 15
+minutes without traffic, so set `HX_PUBLIC_URL` there and the server keeps itself awake while trips
+are running.
+
+On any other host with Java 21+, run `java -jar hibernate-express.jar serve`. It reads these
 environment settings:
 
 | Setting | What it does |
@@ -321,7 +479,14 @@ environment settings:
 | `PORT` | The port to listen on |
 | `HX_ALLOWED_ORIGIN` | The app's origin, for CORS |
 | `HX_STATIC` | A folder of built app files, to also serve the app |
-| `HX_VAPID_PUBLIC`, `HX_VAPID_PRIVATE` | Optional fixed push keys, so phone subscriptions survive restarts |
+| `HX_VAPID_PUBLIC`, `HX_VAPID_PRIVATE` | Fixed push keys, so phone subscriptions survive restarts |
+| `HX_DATABASE_URL` | A PostgreSQL JDBC URL: trips are saved there and survive restarts |
+| `HX_DATABASE_USER`, `HX_DATABASE_PASSWORD` | The database login |
+| `HX_DATA_KEY` | The key that seals saved trips (32 bytes, base64); required with a database |
+| `HX_PUBLIC_URL` | The server's own address, called every 10 minutes during trips on hosts that sleep |
+
+`java -jar hibernate-express.jar keys` prints a new `HX_DATA_KEY` and a push key pair. Changing the
+data key makes saved trips unreadable (the server then drops them), so keep it with the password.
 
 **Google mode:** create a Maps Platform key with these settings:
 
@@ -342,10 +507,28 @@ The build bakes the key in. Without a key, the build leaves the Google code out.
 
 ## Privacy
 
-No account and no analytics.
+No account and no analytics. GPS data is personal, so the server keeps as little of it as it can,
+for as short a time as it can.
 
 - **GPS:** during a trip, the Hibernate Express server receives your GPS positions to follow you
-  along the road. The trip is deleted when it ends, or after 3 hours idle.
+  along the road. It keeps only the latest one; your trail is never stored.
+- **Saved so a restart can't lose your ride:** every few seconds the server saves each running trip
+  to its database: your stop and alarm settings, the latest GPS fix, the pace history as "time,
+  metres left" pairs (no positions), your browser's push address, and the share link if you made
+  one. Each trip is sealed with AES-256-GCM before it is stored, under a one-way hash of its id, so
+  the database holds no readable place, position or id; the key is only in the server's settings.
+  Demo rides are never saved.
+- **Deleted quickly:** a trip is deleted within seconds of ending, or after 3 hours without hearing
+  from your phone. A shared link's "they arrived" note goes after about half an hour. Azure keeps
+  database backups for 7 days, so a sealed copy can stay in a backup that long; it can't be opened
+  without the server's key.
+- **Alarm results, only if you agree:** with *Share anonymous alarm results* on in Settings (it is off
+  by default), the server stores for each alarm only: the date (no time of day), the app version,
+  road or train, which alarm (distance, time or arrival), its setting, how many metres or seconds
+  early or late it rang, and how far apart and how accurate the GPS fixes around it were. No place, no
+  position, no trip or device id. The totals are public at `/api/accuracy`.
+- **Logs:** saving and restoring trips logs counts only, never ids, places or positions.
+- **Where:** the server and database are in Azure's India South Central region (Hyderabad).
 - **Search:** in Google mode, place names you type go from your phone to Google Places. Otherwise
   they go to Photon (komoot) and to the server; a thorough search ("Search more places") also asks
   Nominatim.
@@ -364,7 +547,8 @@ No account and no analytics.
 
 Map data and tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors · routing
 by [OSRM](https://project-osrm.org/) · search by [Photon](https://photon.komoot.io/) and
-[Nominatim](https://nominatim.org/) · maps with [Leaflet](https://leafletjs.com/) · fonts Manrope and
+[Nominatim](https://nominatim.org/) · maps with [Leaflet](https://leafletjs.com/) · storage in
+[PostgreSQL](https://www.postgresql.org/) through [pgJDBC](https://jdbc.postgresql.org/) (BSD-2-Clause) · fonts Manrope and
 Barlow Condensed (SIL OFL) · icons in the style of [Lucide](https://lucide.dev/) (ISC).
 
 ## License

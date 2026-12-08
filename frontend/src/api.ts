@@ -364,7 +364,7 @@ export const api = {
     return request<{ ok: boolean }>('POST', `/trips/${encodeURIComponent(tripId)}/push`, { ...subscription, apiBase: apiOrigin() });
   },
 
-  createTrip(body: { destination: Place; settings: TripSettings; demo: boolean; origin?: LatLng | null }) {
+  createTrip(body: { destination: Place; settings: TripSettings; demo: boolean; origin?: LatLng | null; shareResults?: boolean }) {
     // Demo rides wait for the road route; live trips answer at once (a short wait, then the phone tracks alone).
     return request<TripCreated>('POST', '/trips', body, { timeoutMs: body.demo ? 45_000 : 15_000 });
   },

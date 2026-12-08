@@ -627,4 +627,39 @@ class ApiServerTest {
     assertEquals(404, call("GET", "/missing.png", null).status());
     assertFalse(call("GET", "/../pom.xml", null).raw().body().contains("<project"));
   }
+
+  // --------------------------------------------------------------------- rate limit behind a proxy
+
+  @Test
+  void theCallerIsTheLastForwardedAddressWithoutItsPort() {
+    assertEquals("10.1.2.3", ApiServer.clientIp(null, "10.1.2.3"), "no proxy: the connection's own address");
+    assertEquals("203.0.113.5", ApiServer.clientIp(List.of("203.0.113.5"), "10.1.2.3"));
+    assertEquals("203.0.113.5", ApiServer.clientIp(List.of("203.0.113.5:51234"), "10.1.2.3"), "Azure adds the port");
+    assertEquals("203.0.113.5", ApiServer.clientIp(List.of("198.51.100.7, 203.0.113.5:51234"), "10.1.2.3"),
+        "entries before the proxy's own were sent by the caller");
+    assertEquals("203.0.113.5", ApiServer.clientIp(List.of("198.51.100.7", "203.0.113.5:1"), "10.1.2.3"));
+    assertEquals("2001:db8::1", ApiServer.clientIp(List.of("[2001:db8::1]:443"), "10.1.2.3"));
+    assertEquals("2001:db8::1", ApiServer.clientIp(List.of("2001:db8::1"), "10.1.2.3"));
+    assertEquals("10.1.2.3", ApiServer.clientIp(List.of(" "), "10.1.2.3"));
+  }
+
+  @Test
+  void madeUpForwardedAddressesAndNewConnectionsDoNotGetAroundTheRateLimit() throws Exception {
+    // What Azure's front end passes on: whatever the caller claimed, then the caller's real address
+    // with a port that is new for every connection.
+    int limited = 0;
+    for (int i = 0; i < 70; i++) {
+      HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/api/accuracy"))
+          .header("X-Forwarded-For", "198.51.100." + i + ", 203.0.113.5:" + (40000 + i))
+          .GET()
+          .build();
+      if (http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode() == 429) limited++;
+    }
+    assertEquals(10, limited, "60 requests per 10 s, however the header is dressed up");
+    HttpRequest someoneElse = HttpRequest.newBuilder(URI.create(base + "/api/accuracy"))
+        .header("X-Forwarded-For", "203.0.113.6:40000")
+        .GET()
+        .build();
+    assertEquals(200, http.send(someoneElse, HttpResponse.BodyHandlers.ofString()).statusCode(), "other callers are not affected");
+  }
 }

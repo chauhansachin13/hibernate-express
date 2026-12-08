@@ -18,6 +18,14 @@ public enum AlarmReason {
     return json;
   }
 
+  /** The reason with this JSON name, or null for none (or one this version doesn't know). */
+  public static AlarmReason fromJson(String value) {
+    for (AlarmReason r : values()) {
+      if (r.json.equals(value)) return r;
+    }
+    return null;
+  }
+
   @Override
   public String toString() {
     return json;

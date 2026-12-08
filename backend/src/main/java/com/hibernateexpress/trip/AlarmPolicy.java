@@ -1,5 +1,9 @@
 package com.hibernateexpress.trip;
 
+import com.hibernateexpress.json.Json;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Decides when to ring: once when the rider gets close (distance or time, whichever comes
  * first), again when a snooze ends, and again on arrival in case the rider dozed off after the
@@ -22,6 +26,8 @@ public final class AlarmPolicy {
   private boolean arrivalFired;
   private long snoozeUntil = -1;
   private AlarmReason ringing;
+  /** Which rule rang the approach alarm (DISTANCE or TIME), even when it showed as GPS_LOST. */
+  private AlarmReason approachRule;
 
   /**
    * @param remaining best estimate of road metres left (dead-reckoned while GPS is lost)
@@ -62,6 +68,11 @@ public final class AlarmPolicy {
     return approachFired;
   }
 
+  /** DISTANCE or TIME: the rule that rang the approach alarm, or null before it rang. */
+  public AlarmReason approachRule() {
+    return approachRule;
+  }
+
   /** Epoch millis when the snooze ends, or -1. */
   public long snoozedUntil() {
     return snoozeUntil;
@@ -88,6 +99,7 @@ public final class AlarmPolicy {
           settings.timeRuleEnabled() && !Double.isNaN(in.etaSec()) && in.etaSec() <= settings.timeSec();
       if (byDistance || byTime) {
         approachFired = true;
+        approachRule = byDistance ? AlarmReason.DISTANCE : AlarmReason.TIME;
         return ring(in.gpsLost() ? AlarmReason.GPS_LOST : byDistance ? AlarmReason.DISTANCE : AlarmReason.TIME);
       }
     }
@@ -118,6 +130,26 @@ public final class AlarmPolicy {
   public void markFired(boolean approach, boolean arrival) {
     if (approach || arrival) approachFired = true;
     if (arrival) arrivalFired = true;
+  }
+
+  /** The state a server restart must keep: which alarms already rang, the snooze, what is ringing. */
+  public Map<String, Object> save() {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("approachFired", approachFired);
+    m.put("arrivalFired", arrivalFired);
+    m.put("snoozeUntil", snoozeUntil);
+    m.put("ringing", ringing != null ? ringing.json() : null);
+    m.put("approachRule", approachRule != null ? approachRule.json() : null);
+    return m;
+  }
+
+  /** Puts back what {@link #save} kept. */
+  public void restore(Map<String, Object> m) {
+    approachFired = Json.bool(m, "approachFired", false);
+    arrivalFired = Json.bool(m, "arrivalFired", false);
+    snoozeUntil = (long) Json.number(m, "snoozeUntil", -1);
+    ringing = AlarmReason.fromJson(Json.string(m, "ringing", null));
+    approachRule = AlarmReason.fromJson(Json.string(m, "approachRule", null));
   }
 
   private AlarmReason ring(AlarmReason reason) {

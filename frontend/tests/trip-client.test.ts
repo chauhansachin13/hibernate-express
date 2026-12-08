@@ -43,8 +43,9 @@ beforeEach(() => {
     if (!online || !server) throw new TypeError('Failed to fetch');
     const path = new URL(url, 'http://test').pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    return new Response(JSON.stringify(server(init?.method ?? 'GET', path, body)), {
-      status: 200,
+    const reply = server(init?.method ?? 'GET', path, body) as { __status?: number } | null;
+    return new Response(JSON.stringify(reply), {
+      status: reply?.__status ?? 200,
       headers: { 'Content-Type': 'application/json' },
     });
   });
@@ -250,6 +251,55 @@ describe('alarm without the server', () => {
     expect(rangAfter).not.toBeNull();
     expect(rangAfter!).toBeLessThanOrEqual(200);
     expect(rangAfter!).toBeGreaterThanOrEqual(170);
+    c.stop();
+  });
+});
+
+describe('anonymous alarm results', () => {
+  it('sends the rider’s yes with the trip, and again when a lost trip is made anew', async () => {
+    const created: { shareResults?: boolean }[] = [];
+    let lost = false;
+    server = (method, path, body) => {
+      if (method === 'POST' && path === '/api/trips') {
+        created.push(body as { shareResults?: boolean });
+        lost = false;
+        return { tripId: `t${created.length}`, snapshot: snapshot({}) };
+      }
+      return lost ? { __status: 404, error: 'Trip not found.' } : snapshot({});
+    };
+    const c = new TripClient({
+      destination: STOP,
+      settings: { mode: 'road', distanceM: 2000, timeMin: 0 },
+      demo: false,
+      origin: null,
+      shareResults: true,
+      onState: () => undefined,
+      onFatal: (m) => {
+        throw new Error(m);
+      },
+    });
+    await c.start();
+    emit(destinationPoint(STOP, 0, 5000), 20);
+    await vi.advanceTimersByTimeAsync(2000);
+    lost = true; // a server without a database restarted and forgot the trip
+    for (let i = 1; i <= 4; i++) {
+      emit(destinationPoint(STOP, 0, 5000 - i * 20), 20);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(created.length).toBe(2);
+    expect(created.every((b) => b.shareResults === true)).toBe(true);
+    c.stop();
+  });
+
+  it('sends no from riders who did not turn it on', async () => {
+    const created: { shareResults?: boolean }[] = [];
+    server = (method, path, body) => {
+      if (method === 'POST' && path === '/api/trips') created.push(body as { shareResults?: boolean });
+      return method === 'POST' && path === '/api/trips' ? { tripId: 'n1', snapshot: snapshot({}) } : snapshot({});
+    };
+    const c = client(2000, 0, []);
+    await c.start();
+    expect(created[0]?.shareResults).toBe(false);
     c.stop();
   });
 });

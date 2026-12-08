@@ -24,6 +24,12 @@ public final class FixFilter {
   private Fix last;
   private int jumps;
 
+  /** After a server restart: judge new fixes against the last one accepted before it. */
+  void restore(Fix lastAccepted) {
+    last = lastAccepted;
+    jumps = 0;
+  }
+
   public Verdict check(Fix fix) {
     if (last != null) {
       if (fix.timestamp() <= last.timestamp()) return Verdict.STALE;

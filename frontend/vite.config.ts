@@ -93,13 +93,13 @@ export default defineConfig({
   server: {
     port: 5180,
     strictPort: true,
-    // changeOrigin: a server behind a shared host (HX_API=https://…onrender.com) needs its own name.
+    // changeOrigin: a server behind a shared host (HX_API=https://…azurewebsites.net) needs its own name.
     proxy: { '/api': { target: API, changeOrigin: true } },
   },
   preview: {
     port: 5181,
     strictPort: true,
-    // changeOrigin: a server behind a shared host (HX_API=https://…onrender.com) needs its own name.
+    // changeOrigin: a server behind a shared host (HX_API=https://…azurewebsites.net) needs its own name.
     proxy: { '/api': { target: API, changeOrigin: true } },
   },
   test: {

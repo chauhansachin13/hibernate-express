@@ -16,6 +16,8 @@ import com.hibernateexpress.trip.AlarmReason;
 import com.hibernateexpress.route.Polyline;
 import com.hibernateexpress.route.RouteLine;
 import com.hibernateexpress.sim.RideSimulator;
+import com.hibernateexpress.store.Database;
+import com.hibernateexpress.store.Sealer;
 import com.hibernateexpress.trip.EngineOptions;
 import com.hibernateexpress.trip.Fix;
 import com.hibernateexpress.trip.RouteData;
@@ -48,6 +50,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -67,7 +70,8 @@ import java.util.logging.Logger;
  * GET    /api/reverse?lat=&amp;lng=&amp;area=1                   the town or village around a point
  * GET    /api/route?from=lat,lng&amp;to=lat,lng              road route preview
  * POST   /api/coordinates      {text}                    parse pasted coordinates / map links
- * POST   /api/trips            {destination, settings, origin?, demo?}
+ * GET    /api/accuracy                                   how early or late real alarms rang (shared results)
+ * POST   /api/trips            {destination, settings, origin?, demo?, shareResults?}
  * GET    /api/trips/{id}?routeVersion=N                  current trip state
  * POST   /api/trips/{id}/fixes {sentAt, fixes[], approachFired?, arrivalFired?}
  * POST   /api/trips/{id}/ack | /snooze
@@ -79,7 +83,7 @@ import java.util.logging.Logger;
  */
 public final class ApiServer {
 
-  public static final String VERSION = "2.0.0";
+  public static final String VERSION = "2.1.0";
   private static final Logger LOG = Logger.getLogger(ApiServer.class.getName());
   private static final int MAX_BODY_BYTES = 512 * 1024;
   private static final int MAX_FIXES_PER_REQUEST = 600;
@@ -98,8 +102,16 @@ public final class ApiServer {
   private final WebPush webPush;
   private final PushSender pushSender;
   private final String keepAwakeUrl;
+  /** Saves trips so a restart doesn't lose them; null when no database is configured. */
+  private final TripPersistence persistence;
+  /** The database's own thread, so a slow database never delays the screen-off alarm checks. */
+  private final ScheduledExecutorService databaseThread;
+  private volatile Map<String, Object> accuracyCache;
+  private volatile long accuracyCachedAt;
   private final HttpClient keepAwakeClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
+  /** How often changed trips are saved (a restart loses at most this much, and the phone fills it in). */
+  static final long SAVE_EVERY_MS = 3_000;
   /** A phone that hasn't called for this long has had its page paused (it calls every second). */
   static final long PHONE_QUIET_MS = 8_000;
   /** Who runs this server, for push services (RFC 8292 "sub"); a URL, so no e-mail is shared. */
@@ -123,6 +135,25 @@ public final class ApiServer {
       PushSender pushSender,
       String keepAwakeUrl)
       throws IOException {
+    this(address, services, staticRoot, allowedOrigin, webPush, pushSender, keepAwakeUrl, null, null);
+  }
+
+  /**
+   * @param database where trips are kept across restarts (null: memory only)
+   * @param sealer seals each trip before it is stored; required with a database
+   */
+  public ApiServer(
+      InetSocketAddress address,
+      Services services,
+      Path staticRoot,
+      String allowedOrigin,
+      WebPush webPush,
+      PushSender pushSender,
+      String keepAwakeUrl,
+      Database database,
+      Sealer sealer)
+      throws IOException {
+    if (database != null && sealer == null) throw new IllegalArgumentException("A database needs a sealer (HX_DATA_KEY)");
     this.webPush = webPush;
     this.pushSender = pushSender;
     this.keepAwakeUrl = keepAwakeUrl == null || keepAwakeUrl.isBlank() ? null : keepAwakeUrl.replaceAll("/+$", "");
@@ -130,6 +161,12 @@ public final class ApiServer {
     this.placeSearch = new PlaceSearch(services.geocoder(), services.nearby(), services.links());
     this.allowedOrigin = allowedOrigin == null || allowedOrigin.isBlank() ? "*" : allowedOrigin;
     this.trips = new TripStore(services.wallClock(), 5000, 3 * 3600_000L);
+    this.persistence = database != null ? new TripPersistence(database, sealer, trips, services) : null;
+    this.databaseThread = database != null ? Executors.newSingleThreadScheduledExecutor(r -> {
+      Thread t = new Thread(r, "hx-database");
+      t.setDaemon(true);
+      return t;
+    }) : null;
     this.limiter = new RateLimiter(60, 10_000, services.wallClock());
     this.server = HttpServer.create(address, 0);
     this.executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -145,7 +182,25 @@ public final class ApiServer {
   }
 
   public void start() {
+    // Saved trips come back before the first request, so a phone never sees "trip not found".
+    if (persistence != null) persistence.restore();
     server.start();
+    if (persistence != null) {
+      databaseThread.scheduleWithFixedDelay(() -> {
+        try {
+          persistence.flush();
+        } catch (RuntimeException e) {
+          LOG.log(Level.WARNING, "Saving trips failed", e);
+        }
+      }, SAVE_EVERY_MS, SAVE_EVERY_MS, TimeUnit.MILLISECONDS);
+      databaseThread.scheduleWithFixedDelay(() -> {
+        try {
+          persistence.sweep();
+        } catch (RuntimeException e) {
+          LOG.log(Level.INFO, "Database clean-up failed", e);
+        }
+      }, 1, 5, TimeUnit.MINUTES);
+    }
     janitor.scheduleAtFixedRate(() -> {
       trips.purge();
       limiter.purge();
@@ -232,6 +287,20 @@ public final class ApiServer {
   public void stop() {
     server.stop(0);
     janitor.shutdownNow();
+    if (persistence != null) {
+      // Last save, so a planned restart (a deploy) carries every trip over.
+      databaseThread.shutdown();
+      try {
+        databaseThread.awaitTermination(10, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      try {
+        persistence.flush();
+      } finally {
+        persistence.close();
+      }
+    }
     executor.shutdown();
   }
 
@@ -241,6 +310,11 @@ public final class ApiServer {
 
   TripStore trips() {
     return trips;
+  }
+
+  /** Saves changed trips right away (for tests: the server saves every few seconds by itself). */
+  void saveNow() {
+    if (persistence != null) persistence.flush();
   }
 
   // -------------------------------------------------------------------------- plumbing
@@ -318,6 +392,12 @@ public final class ApiServer {
       case "coordinates" -> {
         requireMethod(method, "POST");
         return coordinates(Json.object(readJson(ex)));
+      }
+      case "accuracy" -> {
+        // GET /api/accuracy: how early or late alarms rang on real rides (riders who shared it).
+        requireMethod(method, "GET");
+        limit(ip);
+        return accuracy();
       }
       case "watch" -> {
         // GET /api/watch/{token}: a shared ride, for whoever was given its link (read-only).
@@ -402,6 +482,45 @@ public final class ApiServer {
     m.put("service", "hibernate-express");
     m.put("version", VERSION);
     m.put("activeTrips", trips.size());
+    m.put("database", persistence != null ? "on" : "off");
+    return m;
+  }
+
+  /** Real-ride alarm results (anonymous, from riders who chose to share), summed up; cached a minute. */
+  private Object accuracy() {
+    if (persistence == null) return Map.of("stored", false, "rules", List.of());
+    long wall = services.wallClock().getAsLong();
+    Map<String, Object> cached = accuracyCache;
+    if (cached != null && wall - accuracyCachedAt < 60_000) return cached;
+    List<Database.RuleSummary> rows;
+    try {
+      rows = databaseThread.submit(persistence::accuracy).get(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new ApiError(503, "Alarm results aren't available right now");
+    } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
+      throw new ApiError(503, "Alarm results aren't available right now");
+    }
+    List<Map<String, Object>> rules = new ArrayList<>();
+    for (Database.RuleSummary r : rows) {
+      Map<String, Object> rule = new LinkedHashMap<>();
+      rule.put("rule", r.rule());
+      rule.put("unit", r.rule().equals("time") ? "s" : "m");
+      rule.put("count", r.count());
+      rule.put("p10", Math.round(r.p10() * 10) / 10.0);
+      rule.put("median", Math.round(r.median() * 10) / 10.0);
+      rule.put("p90", Math.round(r.p90() * 10) / 10.0);
+      rule.put("min", Math.round(r.worstLate() * 10) / 10.0);
+      rules.add(rule);
+    }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("stored", true);
+    m.put("rules", rules);
+    m.put("meaning",
+        "error = the true distance (or time) left when the alarm rang, minus the setting: positive is early, "
+            + "negative late. Worked out afterwards from the rider's own GPS fixes, only for riders who chose to share it.");
+    accuracyCache = m;
+    accuracyCachedAt = wall;
     return m;
   }
 
@@ -524,21 +643,25 @@ public final class ApiServer {
     Place destination = place(Json.object(body.get("destination")));
     TripSettings settings = TripSettings.fromJson(Json.object(body.get("settings")));
     boolean demo = Json.bool(body, "demo", false);
+    // Off unless the rider switched it on; a demo ride is simulated, so there is nothing to measure.
+    boolean shareResults = !demo && Json.bool(body, "shareResults", false);
     Map<String, Object> originJson = Json.object(body.get("origin"));
     LatLng origin = originJson.isEmpty() ? null : latLng(originJson);
 
-    TripSession session = demo ? createDemo(destination, settings, origin, wall) : createLive(destination, settings, origin, wall);
+    TripSession session =
+        demo ? createDemo(destination, settings, origin, wall) : createLive(destination, settings, origin, wall, shareResults);
     String id = trips.add(session);
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("tripId", id);
     m.put("demo", demo);
     m.put("destination", destination.toJson());
     m.put("settings", settings.toJson());
+    m.put("shareResults", shareResults);
     m.put("snapshot", SnapshotJson.of(session, session.refresh(wall), -1, wall));
     return m;
   }
 
-  private TripSession createLive(Place destination, TripSettings settings, LatLng origin, long wall) {
+  private TripSession createLive(Place destination, TripSettings settings, LatLng origin, long wall, boolean shareResults) {
     TripEngine engine =
         new TripEngine(
             destination.position(),
@@ -548,7 +671,7 @@ public final class ApiServer {
             EngineOptions.forMode(settings.mode()),
             null);
     if (origin != null) engine.prefetchRoute(origin);
-    return new TripSession(engine, destination, settings, null, wall);
+    return new TripSession(engine, destination, settings, null, wall, shareResults);
   }
 
   /**
@@ -612,7 +735,7 @@ public final class ApiServer {
 
   // ------------------------------------------------------------------------- helpers
 
-  private static Place place(Map<String, Object> json) {
+  static Place place(Map<String, Object> json) {
     LatLng p = latLng(json);
     if (p == null) throw ApiError.badRequest("A destination with valid lat and lng is required");
     String name = Json.string(json, "name", "Your stop").trim();
@@ -698,9 +821,32 @@ public final class ApiServer {
   }
 
   private static String clientIp(HttpExchange ex) {
-    String forwarded = ex.getRequestHeaders().getFirst("X-Forwarded-For");
-    if (forwarded != null && !forwarded.isBlank()) return forwarded.split(",")[0].trim();
-    return ex.getRemoteAddress().getAddress().getHostAddress();
+    return clientIp(ex.getRequestHeaders().get("X-Forwarded-For"), ex.getRemoteAddress().getAddress().getHostAddress());
+  }
+
+  /**
+   * The caller's address, for the rate limit. Behind the host's proxy every connection comes from the
+   * proxy, which adds the caller's address at the end of X-Forwarded-For. Entries before it were sent
+   * by the caller and can be made up, so only the last one counts. Azure App Service writes it with
+   * the caller's port ("203.0.113.5:51234"), which changes with every connection, so the port goes.
+   */
+  static String clientIp(List<String> forwardedFor, String peer) {
+    if (forwardedFor != null && !forwardedFor.isEmpty()) {
+      String header = forwardedFor.get(forwardedFor.size() - 1);
+      String last = header.substring(header.lastIndexOf(',') + 1).trim();
+      if (!last.isEmpty()) return withoutPort(last);
+    }
+    return peer;
+  }
+
+  private static String withoutPort(String address) {
+    if (address.startsWith("[")) { // [IPv6]:port
+      int end = address.indexOf(']');
+      return end > 1 ? address.substring(1, end) : address;
+    }
+    int colon = address.indexOf(':');
+    // IPv4:port has one colon; a bare IPv6 address has several and no port.
+    return colon > 0 && colon == address.lastIndexOf(':') ? address.substring(0, colon) : address;
   }
 
   private static Map<String, String> parseQuery(String raw) {

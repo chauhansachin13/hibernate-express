@@ -10,6 +10,9 @@ import com.hibernateexpress.external.OsrmClient;
 import com.hibernateexpress.push.PushSender;
 import com.hibernateexpress.push.WebPush;
 import com.hibernateexpress.sim.AccuracyReport;
+import com.hibernateexpress.store.Database;
+import com.hibernateexpress.store.PostgresDatabase;
+import com.hibernateexpress.store.Sealer;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,9 +24,13 @@ import java.util.function.LongSupplier;
  * <pre>
  *   java -jar hibernate-express.jar serve [--port 8080] [--static ../frontend/dist]
  *   java -jar hibernate-express.jar accuracy [../docs/ACCURACY.md]
+ *   java -jar hibernate-express.jar keys
  * </pre>
  *
- * Environment: PORT, HX_STATIC (frontend build to serve), HX_ALLOWED_ORIGIN (CORS, default *).
+ * Environment: PORT, HX_STATIC (frontend build to serve), HX_ALLOWED_ORIGIN (CORS, default *),
+ * HX_VAPID_PUBLIC and HX_VAPID_PRIVATE (screen-off alarm keys), and to keep trips across restarts
+ * HX_DATABASE_URL (jdbc:postgresql://...), HX_DATABASE_USER, HX_DATABASE_PASSWORD and HX_DATA_KEY
+ * (the key trips are sealed with before they are stored).
  */
 public final class Main {
 
@@ -32,6 +39,7 @@ public final class Main {
       Hibernate Express backend
         serve [--port 8080] [--static ../frontend/dist]   run the API (and serve the frontend)
         accuracy [../docs/ACCURACY.md]                     run the accuracy simulation
+        keys                                               print fresh HX_DATA_KEY and VAPID keys for a new host
       """;
 
   private Main() {}
@@ -41,6 +49,7 @@ public final class Main {
     switch (command) {
       case "serve" -> serve(args);
       case "accuracy" -> AccuracyReport.write(Path.of(args.length > 1 ? args[1] : "../docs/ACCURACY.md"));
+      case "keys" -> keys();
       default -> {
         System.err.print(USAGE);
         System.exit(2);
@@ -77,12 +86,41 @@ public final class Main {
         ? WebPush.fromKeys(vapidPublic, vapidPrivate, ApiServer.PUSH_SUBJECT)
         : WebPush.generate(ApiServer.PUSH_SUBJECT);
     String publicUrl = System.getenv().getOrDefault("HX_PUBLIC_URL", System.getenv("RENDER_EXTERNAL_URL"));
+    // Trips kept in PostgreSQL survive restarts; without a database they live in memory only.
+    Database database = null;
+    Sealer sealer = null;
+    String databaseUrl = System.getenv("HX_DATABASE_URL");
+    if (databaseUrl != null && !databaseUrl.isBlank()) {
+      String dataKey = System.getenv("HX_DATA_KEY");
+      if (dataKey == null || dataKey.isBlank()) {
+        throw new IllegalStateException("HX_DATABASE_URL is set but HX_DATA_KEY is not: trips are sealed with it before they are stored");
+      }
+      sealer = Sealer.fromBase64(dataKey);
+      database = new PostgresDatabase(databaseUrl, System.getenv("HX_DATABASE_USER"), System.getenv("HX_DATABASE_PASSWORD"));
+    }
     ApiServer server = new ApiServer(
-        new InetSocketAddress(port), services, staticRoot, System.getenv("HX_ALLOWED_ORIGIN"), push, PushSender.jdk(), publicUrl);
+        new InetSocketAddress(port),
+        services,
+        staticRoot,
+        System.getenv("HX_ALLOWED_ORIGIN"),
+        push,
+        PushSender.jdk(),
+        publicUrl,
+        database,
+        sealer);
     server.start();
     Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "hx-shutdown"));
     System.out.println(
         "Hibernate Express backend on http://localhost:" + server.port()
-            + (staticRoot != null ? " (serving " + staticRoot.toAbsolutePath().normalize() + ")" : " (API only)"));
+            + (staticRoot != null ? " (serving " + staticRoot.toAbsolutePath().normalize() + ")" : " (API only)")
+            + (database != null ? ", trips kept in PostgreSQL" : ", trips in memory only"));
+  }
+
+  /** Fresh secrets for a new host, as environment lines. Keep them private: they unlock trips and alarms. */
+  private static void keys() {
+    WebPush push = WebPush.generate(ApiServer.PUSH_SUBJECT);
+    System.out.println("HX_DATA_KEY=" + Sealer.newKey());
+    System.out.println("HX_VAPID_PUBLIC=" + push.publicKey());
+    System.out.println("HX_VAPID_PRIVATE=" + push.privateKey());
   }
 }

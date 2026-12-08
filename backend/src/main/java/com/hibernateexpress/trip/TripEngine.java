@@ -2,7 +2,12 @@ package com.hibernateexpress.trip;
 
 import com.hibernateexpress.geo.Geo;
 import com.hibernateexpress.geo.LatLng;
+import com.hibernateexpress.json.Json;
 import com.hibernateexpress.route.RouteLine;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.LongSupplier;
@@ -55,6 +60,8 @@ public final class TripEngine {
   private int reroutes;
   private String routeError;
   private boolean disposed;
+  /** Measures how early or late each alarm rang; only for riders who agreed to share that. */
+  private AlarmRecorder recorder;
 
   public TripEngine(
       LatLng destination,
@@ -140,6 +147,115 @@ public final class TripEngine {
     disposed = true;
   }
 
+  /** Starts measuring how early or late each alarm rings (for riders who agreed to share it). */
+  public synchronized void measureAlarms() {
+    if (recorder == null) recorder = new AlarmRecorder(opts.mode(), opts.arrivalRadiusM());
+  }
+
+  /** Alarm results measured since the last call; always empty unless {@link #measureAlarms} ran. */
+  public synchronized List<AlarmResult> takeResults() {
+    return recorder != null ? recorder.take() : List.of();
+  }
+
+  // ------------------------------------------------------------------ surviving a restart
+
+  /** Pace history kept across a restart: one sample per 10 s is plenty for an 8-minute window. */
+  private static final long SAVED_PACE_SPACING_MS = 10_000;
+
+  /**
+   * What a server restart needs to carry this trip on: which alarms rang, the pace history (times
+   * and metres left, no positions) and the latest GPS fix, never a trail of them. The route isn't
+   * kept: a restored trip fetches a fresh one from that fix, as it would after a wrong turn.
+   */
+  public synchronized Map<String, Object> saveState() {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("policy", policy.save());
+    m.put("routeVersion", routeVersion);
+    m.put("reroutes", reroutes);
+    m.put("initialRemaining", initialRemaining);
+    m.put("displaySpeed", displaySpeed);
+    if (lastFix != null) {
+      Map<String, Object> fix = new LinkedHashMap<>();
+      fix.put("lat", lastFix.lat());
+      fix.put("lng", lastFix.lng());
+      fix.put("accuracy", lastFix.accuracy());
+      fix.put("speed", lastFix.speed());
+      fix.put("heading", lastFix.heading());
+      fix.put("timestamp", lastFix.timestamp());
+      m.put("fix", fix);
+      m.put("fixAt", lastFixAt);
+    }
+    if (!Double.isNaN(remainingAtFix)) {
+      m.put("remainingAtFix", remainingAtFix);
+      m.put("remainingAtFixTime", remainingAtFixTime);
+      m.put("remainingIsEstimate", remainingIsEstimate);
+    }
+    if (pace != null) {
+      Map<String, Object> p = new LinkedHashMap<>();
+      p.put("prior", pace.prior());
+      p.put("history", pace.history(SAVED_PACE_SPACING_MS));
+      m.put("pace", p);
+    }
+    return m;
+  }
+
+  /**
+   * A trip carried on from {@link #saveState} after a restart. The route is asked for again from
+   * the last fix straight away; until it arrives the trip shows as finding its route (the phone
+   * keeps its own alarm check meanwhile), then counts on from that fix at the saved pace.
+   */
+  public static TripEngine restore(
+      Map<String, Object> state,
+      LatLng destination,
+      AlarmSettings settings,
+      RouteProvider router,
+      LongSupplier wallClock,
+      EngineOptions options) {
+    TripEngine engine = new TripEngine(destination, settings, router, wallClock, options, null);
+    engine.load(state);
+    return engine;
+  }
+
+  private synchronized void load(Map<String, Object> m) {
+    policy.restore(Json.object(m.get("policy")));
+    routeVersion = (int) Json.number(m, "routeVersion", 0);
+    reroutes = (int) Json.number(m, "reroutes", 0);
+    initialRemaining = Json.number(m, "initialRemaining", Double.NaN);
+    displaySpeed = Json.number(m, "displaySpeed", Double.NaN);
+    Map<String, Object> p = Json.object(m.get("pace"));
+    if (!p.isEmpty()) {
+      List<double[]> history = new ArrayList<>();
+      for (Object o : Json.list(p, "history")) {
+        if (o instanceof List<?> pair && pair.size() == 2 && pair.get(0) instanceof Number t && pair.get(1) instanceof Number left) {
+          history.add(new double[] {t.doubleValue(), left.doubleValue()});
+        }
+      }
+      pace = PaceEstimator.restore(Json.number(p, "prior", opts.fallbackSpeedMps()), history);
+    }
+    Map<String, Object> f = Json.object(m.get("fix"));
+    LatLng at = new LatLng(Json.number(f, "lat", Double.NaN), Json.number(f, "lng", Double.NaN));
+    // No fix yet: the route comes with the first one, as for a new trip.
+    if (!at.isValid()) return;
+    lastFix = new Fix(
+        at.lat(),
+        at.lng(),
+        Json.number(f, "accuracy", 50),
+        Json.number(f, "speed", Double.NaN),
+        Json.number(f, "heading", Double.NaN),
+        (long) Json.number(f, "timestamp", 0));
+    lastFixAt = (long) Json.number(m, "fixAt", 0);
+    filter.restore(lastFix);
+    remainingAtFix = Json.number(m, "remainingAtFix", Double.NaN);
+    remainingAtFixTime = (long) Json.number(m, "remainingAtFixTime", lastFixAt);
+    remainingIsEstimate = Json.bool(m, "remainingIsEstimate", false);
+    if (opts.mode() == TravelMode.RAIL) {
+      installRoute(RouteData.direct(lastFix.position(), destination, opts.railSpeedMps()));
+      track(lastFix, lastFixAt);
+    } else {
+      requestRoute(lastFix.position(), true);
+    }
+  }
+
   public synchronized TripSnapshot snapshot(long now) {
     Estimate est = routeLine != null ? estimate(now) : null;
     double remaining = est != null ? est.remaining() : Double.NaN;
@@ -192,10 +308,14 @@ public final class TripEngine {
     boolean retryRoad = false;
     boolean considerReroute = false;
 
+    // Whether this distance is the real one (for measuring alarms): on the planned road, or a
+    // train's straight line. A fallback straight line or an off-road guess is not.
+    boolean trusted;
     if (routeData.kind() == RouteData.Kind.DIRECT) {
       // Straight line: a physical lower bound on the distance left, so alarms err early.
       remaining = direct;
       estimate = true;
+      trusted = opts.mode() == TravelMode.RAIL;
       snapped = position;
       along = Geo.clamp(route.length() - direct, 0, route.length());
       onRoute = true;
@@ -207,6 +327,7 @@ public final class TripEngine {
           tracker.update(position, fix.accuracy(), at, heading, fix.hasSpeed() ? fix.speed() : Double.NaN);
       snapped = r.snapped();
       along = r.along();
+      trusted = r.onRoute();
       if (r.onRoute()) {
         remaining = r.remaining();
         onRoute = true;
@@ -235,6 +356,7 @@ public final class TripEngine {
     remainingIsEstimate = estimate;
     if (Double.isNaN(initialRemaining)) initialRemaining = remaining;
     pace.add(at, remaining);
+    if (recorder != null) recorder.sample(at, remaining, trusted, fix.accuracy(), routeVersion);
     evaluate(at);
 
     // Last, because a route provider may answer synchronously and re-track this fix.
@@ -265,7 +387,9 @@ public final class TripEngine {
         lastFix != null && !est.gpsLost()
             ? Geo.haversine(lastFix.position(), destination)
             : Double.POSITIVE_INFINITY;
-    policy.evaluate(new AlarmPolicy.Input(now, est.remaining(), etaSec, est.gpsLost(), direct, currentCircle(now)));
+    AlarmReason rang =
+        policy.evaluate(new AlarmPolicy.Input(now, est.remaining(), etaSec, est.gpsLost(), direct, currentCircle(now)));
+    if (rang != null && recorder != null) recorder.ring(rang, policy.approachRule(), settings, now);
   }
 
   private void maybeReroute(Fix fix, long now) {

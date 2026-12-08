@@ -3,6 +3,7 @@ import com.hibernateexpress.geo.LatLng;
 import com.hibernateexpress.json.Json;
 import com.hibernateexpress.route.Polyline;
 import com.hibernateexpress.route.RouteLine;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -24,6 +25,10 @@ import java.util.concurrent.TimeUnit;
  * way a phone drives them. A simulated bus follows a real road route; its GPS fixes (with noise)
  * are posted every few seconds and the trip is polled every second in between. Each trip is also
  * shared, and a "family member" polls the watch link. Reports where the alarm really rang.
+ *
+ * <p>Like a phone, it rides through short outages: while the server can't be reached (a restart,
+ * say) it keeps driving and retries every second, and the report says how long the outage was. A
+ * trip or share link that doesn't come back afterwards (404) is a failure.
  *
  * Usage: java -cp backend/target/classes LiveCheck.java http://localhost:8080 [scenario numbers]
  */
@@ -52,13 +57,23 @@ public class LiveCheck {
     this.base = base.replaceAll("/+$", "");
   }
 
-  record Reply(int status, Map<String, Object> json) {}
+  /** A server answer; status 0 means it couldn't be reached at all. */
+  record Reply(int status, Map<String, Object> json) {
+    boolean down() {
+      return status == 0 || status >= 500;
+    }
+  }
 
   Reply call(String method, String path, Object body) throws Exception {
     HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(60));
     if (body != null) b.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(Json.stringify(body)));
     else b.method(method, HttpRequest.BodyPublishers.noBody());
-    HttpResponse<String> res = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    HttpResponse<String> res;
+    try {
+      res = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    } catch (IOException e) {
+      return new Reply(0, Map.of());
+    }
     String text = res.body();
     return new Reply(res.statusCode(), text.startsWith("{") ? Json.object(Json.parse(text)) : Map.of());
   }
@@ -104,13 +119,19 @@ public class LiveCheck {
       boolean watchSawRing = false;
       // GPS goes missing from a little before the alarm point, for lostSec seconds.
       double lostFromAlong = sc.lostBeforeAlarmM() > 0 ? length - sc.alarmM() - sc.lostBeforeAlarmM() : Double.NaN;
+      long downSince = -1;
+      double longestOutage = 0;
 
       while (true) {
         double t = (System.currentTimeMillis() - start) / 1000.0;
+        if (t > length / speed + 120) {
+          problems.add(sc.name() + ": no arrival alarm two minutes after the bus reached the stop");
+          break;
+        }
         double along = Math.min(length, speed * t);
         double left = length - along;
         boolean lost = !Double.isNaN(lostFromAlong) && along >= lostFromAlong && along < lostFromAlong + speed * sc.lostSec();
-        Map<String, Object> snap;
+        Reply reply;
         if (!lost && t >= nextFixAt) {
           nextFixAt = t + sc.fixEverySec();
           LatLng truth = road.pointAt(along);
@@ -122,10 +143,25 @@ public class LiveCheck {
           fix.put("accuracy", sc.noiseM());
           fix.put("speed", speed);
           fix.put("timestamp", now);
-          snap = call("POST", "/api/trips/" + id + "/fixes?routeVersion=" + routeVersion, Map.of("sentAt", now, "fixes", List.of(fix))).json();
+          reply = call("POST", "/api/trips/" + id + "/fixes?routeVersion=" + routeVersion, Map.of("sentAt", now, "fixes", List.of(fix)));
         } else {
-          snap = call("GET", "/api/trips/" + id + "?routeVersion=" + routeVersion, null).json();
+          reply = call("GET", "/api/trips/" + id + "?routeVersion=" + routeVersion, null);
         }
+        if (reply.down()) {
+          // Restarting or unreachable: the bus drives on, and the next second tries again.
+          if (downSince < 0) downSince = System.currentTimeMillis();
+          Thread.sleep(1000);
+          continue;
+        }
+        if (downSince >= 0) {
+          longestOutage = Math.max(longestOutage, (System.currentTimeMillis() - downSince) / 1000.0);
+          downSince = -1;
+        }
+        if (reply.status() == 404) {
+          problems.add(sc.name() + ": the server lost the trip (404)");
+          break;
+        }
+        Map<String, Object> snap = reply.json();
         if (snap.get("route") != null) routeVersion = num(snap, "routeVersion").intValue();
         // Measure against where the bus is when the answer arrives, not when the question left.
         double leftNow = length - Math.min(length, speed * (System.currentTimeMillis() - start) / 1000.0);
@@ -142,20 +178,19 @@ public class LiveCheck {
         }
         if (System.currentTimeMillis() >= nextWatchAt) {
           nextWatchAt = System.currentTimeMillis() + 4000;
-          Map<String, Object> watch = call("GET", "/api/watch/" + token + "?routeVersion=-1", null).json();
-          if (!"live".equals(watch.get("state"))) problems.add(sc.name() + ": watch link answered " + watch);
-          Double theirs = num(watch, "remaining");
-          Double mine = num(snap, "remaining");
-          if (theirs != null && mine != null) {
-            watchChecks++;
-            worstWatchGap = Math.max(worstWatchGap, Math.abs(theirs - mine));
+          Reply watched = call("GET", "/api/watch/" + token + "?routeVersion=-1", null);
+          if (!watched.down()) {
+            Map<String, Object> watch = watched.json();
+            if (!"live".equals(watch.get("state"))) problems.add(sc.name() + ": watch link answered " + watched.status() + " " + watch);
+            Double theirs = num(watch, "remaining");
+            Double mine = num(snap, "remaining");
+            if (theirs != null && mine != null) {
+              watchChecks++;
+              worstWatchGap = Math.max(worstWatchGap, Math.abs(theirs - mine));
+            }
+            if (watch.get("ringing") != null || Boolean.TRUE.equals(watch.get("approachFired"))) watchSawRing = true;
+            if (watch.containsKey("tripId") || watch.toString().contains(id)) problems.add(sc.name() + ": the watch answer leaked the trip id");
           }
-          if (watch.get("ringing") != null || Boolean.TRUE.equals(watch.get("approachFired"))) watchSawRing = true;
-          if (watch.containsKey("tripId") || watch.toString().contains(id)) problems.add(sc.name() + ": the watch answer leaked the trip id");
-        }
-        if (t > length / speed + 120) {
-          problems.add(sc.name() + ": no arrival alarm two minutes after the bus reached the stop");
-          break;
         }
         Thread.sleep(1000);
       }
@@ -164,6 +199,7 @@ public class LiveCheck {
       Map<String, Object> over = call("GET", "/api/watch/" + token, null).json();
 
       out.append(String.format(Locale.ROOT, "    road %.0f m%n", length));
+      if (longestOutage > 0) out.append(String.format(Locale.ROOT, "    server unreachable for up to %.0f s during the ride%n", longestOutage));
       if (firstRing == null) {
         problems.add(sc.name() + ": the approach alarm never rang");
         out.append("    approach alarm: NEVER RANG\n");
